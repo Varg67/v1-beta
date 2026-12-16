@@ -186,6 +186,18 @@ export async function processNeedsTick(record, options) {
   // unconfirmed period (a pending one, or else this window); later hours are
   // frozen and neither decay nor count activity.
   const pendingBefore = isAssessmentPending(next);
+  // A period pending for longer than that would keep asking about hours the
+  // companion no longer recalls, and its later hours are frozen anyway: it
+  // moves to the last 12 hours. The journal restarts there from the values and
+  // Body Conditions confirmed at the old pending start, so the projection over
+  // the new 12 hours gives the same frozen values and never decays them twice.
+  if (pendingBefore && window.windowEndMs - parseTimestamp(next.assessmentPendingSinceAt) > FREEZE_AFTER_MS) {
+    const confirmed = replayJournal(next.needsJournal, parseTimestamp(next.assessmentPendingSinceAt), traits);
+    const movedAt = iso(window.windowEndMs - FREEZE_AFTER_MS);
+    next.needsJournal = startJournal(next, movedAt, confirmed.values, confirmed.conditions);
+    restartPeriods(next, movedAt);
+    next.assessmentPendingSinceAt = movedAt;
+  }
   const anchorMs = pendingBefore ? parseTimestamp(next.assessmentPendingSinceAt) : window.windowStartMs;
   const periodEndMs = Math.min(window.windowEndMs, anchorMs + FREEZE_AFTER_MS);
   const periods = getNeedPeriods(next, periodEndMs);

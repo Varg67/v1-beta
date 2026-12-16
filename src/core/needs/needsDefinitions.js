@@ -178,12 +178,10 @@ export const NEEDS_PERIOD_MAX_HOURS = 12;
 // A recovered Closed Assessment accepts one event per this many hours, up to the maximum.
 export const NEEDS_RECOVERY_HOURS_PER_EVENT = 3;
 export const NEEDS_MAX_RECOVERY_EVENTS = 3;
-// Events one Closed Assessment may ask for across all its Needs. Up to 15 total
-// items across all 11 subjects keeps the formatted answer under the ~1,900-char
-// Ask budget. The baseline target is 10, growing up to the hard cap 15 to fit
-// the minimums below.
-export const NEEDS_MAX_CLOSED_EVENTS = 10;
-export const NEEDS_MAX_CLOSED_TOTAL_ITEMS = 15;
+// Items one Closed Assessment may ask for across all its Needs. At most 18
+// items (about 80 characters each in the longest kinds) keeps the formatted
+// answer within the ~1,900-character Ask budget.
+export const NEEDS_MAX_CLOSED_TOTAL_ITEMS = 18;
 // Items a Need always accepts per period, whatever its length: a pair of sleep
 // transitions (a nap), three drinks, two bathroom visits, a rise in desire and
 // its relief, sweat and the bath after it (P26), two alcoholic drinks (P50)

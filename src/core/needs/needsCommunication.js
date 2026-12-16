@@ -96,7 +96,11 @@ function chooseTellOperation(subject, record, context) {
     // An Event Tell is sent again only when a new event extends its end past the
     // Tell in place: replaying the journal never repeats it.
     const extended = choice.untilAt !== undefined && !(expiresAtMs >= parseTimestamp(choice.untilAt));
-    return changed || renew || extended || need.communicationPending ? { operation: 'send', choice } : null;
+    // Sending now (the person's "Send now") tells again a Tell still in place:
+    // never one that has ended, nor a warning told once per change that expired.
+    const running = choice.untilAt === undefined || parseTimestamp(choice.untilAt) > context.currentTimeMs;
+    const resend = context.resend && !changed && running && expiresAtMs > context.currentTimeMs;
+    return changed || renew || extended || need.communicationPending || resend ? { operation: 'send', choice } : null;
   }
   return stopTellOperation(need, context.currentTimeMs);
 }
@@ -153,7 +157,7 @@ function ensureEventStates(record) {
 // severe, and retractions come after them, so a run budget that runs out
 // leaves the least severe for the next run. Equal ranks keep the Need order.
 // `timeZone` is the run's: it places the chronotype windows.
-function planTellOperations(record, currentTimeMs, timeZone) {
+function buildTellContext(record, currentTimeMs, timeZone, resend = false) {
   const values = Object.fromEntries(NEED_IDS.map((id) => [id, record.needs[id].currentValue]));
   const windowEndMs = parseTimestamp(record.lastWindowEndAt);
   const eventReferenceMs = Number.isFinite(windowEndMs) && windowEndMs <= currentTimeMs &&
@@ -161,6 +165,7 @@ function planTellOperations(record, currentTimeMs, timeZone) {
     ? windowEndMs
     : currentTimeMs;
   const context = {
+    resend,
     currentTimeMs,
     eventReferenceMs,
     holdWorsening: isWorseningHeld(record, currentTimeMs),
@@ -176,6 +181,11 @@ function planTellOperations(record, currentTimeMs, timeZone) {
     healthWarned: isWarningTellId('health', record.needs.health.lastCommunicatedTellId),
     asleep: record.sleepState === 'sleeping',
   });
+  return context;
+}
+
+function planTellOperations(record, currentTimeMs, timeZone, { resend = false } = {}) {
+  const context = buildTellContext(record, currentTimeMs, timeZone, resend);
   const operations = TELL_SUBJECTS.flatMap((subject) => {
     const planned = chooseTellOperation(subject, record, context);
     return planned === null ? [] : [{ id: subject.id, channel: subject.channel, ...planned }];
@@ -227,12 +237,42 @@ function clearTell(need) {
   need.tellOutcomeUnknown = false;
 }
 
-export function prepareNeedsCommunication(record, now, timeZone) {
+// The Tells that may be in place with the companion now: each key whose last
+// Tell has not expired, a retraction not yet confirmed included, with its
+// exact text, most severe first. The Screen shows them without calling the
+// companion, and "Send now" tells these again.
+export function resolveTellPreview(record, now, timeZone) {
+  const currentTimeMs = now.getTime();
+  const context = buildTellContext(record, currentTimeMs, timeZone);
+  const tells = TELL_SUBJECTS.flatMap((subject) => {
+    const state = tellState(record, subject);
+    const tellId = state.lastCommunicatedTellId;
+    const expiresAtMs = parseTimestamp(state.tellExpiresAt);
+    if (tellId === null || expiresAtMs <= currentTimeMs) return [];
+    const told = describeTell(subject.id, tellId, { ...context, need: bandState(record, subject.id) });
+    // An Event Tell whose event has ended is not shown, nor told again.
+    if (told === null || (told.untilAt !== undefined && parseTimestamp(told.untilAt) <= currentTimeMs)) return [];
+    return [{ subject, tellId, text: told.text }];
+  });
+  tells.sort((first, second) => resolveTellSeverity(second.subject.id, second.tellId) -
+    resolveTellSeverity(first.subject.id, first.tellId));
+  return { at: now.toISOString(), tells: tells.map(({ subject, text }) => ({ key: resolveTellKey(subject), text })) };
+}
+
+function withTellPreview(record, now, timeZone) {
+  if (record.simulationPhase !== 'simulating') return record;
+  const next = cloneNeedsRecord(record);
+  next.tellPreview = resolveTellPreview(next, now, timeZone);
+  return next;
+}
+
+// `resend`: tell again every Tell in place (the person's "Send now").
+export function prepareNeedsCommunication(record, now, timeZone, { resend = false } = {}) {
   if (record.simulationPhase !== 'simulating') return record;
   const currentTimeMs = now.getTime();
-  const operations = planTellOperations(record, currentTimeMs, timeZone)
+  const operations = planTellOperations(record, currentTimeMs, timeZone, { resend })
     .filter(({ operation }) => operation === 'send' || operation === 'retract');
-  if (!operations.length) return record;
+  if (!operations.length) return withTellPreview(record, now, timeZone);
 
   // Persist the possibility of an external effect before the call. A missing
   // receipt must not hide a fact that may have reached the companion.
@@ -244,17 +284,18 @@ export function prepareNeedsCommunication(record, now, timeZone) {
     state.tellOutcomeUnknown = true;
     if (operation === 'send') trackPossibleTell(state, currentTimeMs, choice?.ttlHours);
   }
+  next.tellPreview = resolveTellPreview(next, now, timeZone);
   return next;
 }
 
-export async function communicateNeeds(record, { kinId, communication, now, timeZone }) {
+export async function communicateNeeds(record, { kinId, communication, now, timeZone, resend = false }) {
   const next = cloneNeedsRecord(record);
   if (next.simulationPhase !== 'simulating') return next;
   const currentTimeMs = now.getTime();
   const timestamp = now.toISOString();
 
   ensureEventStates(next);
-  for (const subject of planTellOperations(next, currentTimeMs, timeZone)) {
+  for (const subject of planTellOperations(next, currentTimeMs, timeZone, { resend })) {
     const { operation, choice } = subject;
     const need = tellState(next, subject);
     if (operation === 'clear') {
@@ -293,8 +334,9 @@ export async function communicateNeeds(record, { kinId, communication, now, time
       need.tellOutcomeUnknown = true;
       if (operation === 'send') trackPossibleTell(need, currentTimeMs, choice?.ttlHours);
     }
-    recordDiagnostic(next, 'tell', timestamp, result?.error?.code, 'COMMUNICATION_FAILED');
+    recordDiagnostic(next, 'tell', timestamp, result?.error?.code, 'COMMUNICATION_FAILED', { stage: operation === 'send' ? 'tell' : 'retract', key: tellKey });
     if (isBudgetExhausted(result)) break;
   }
+  next.tellPreview = resolveTellPreview(next, now, timeZone);
   return next;
 }

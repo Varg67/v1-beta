@@ -81,6 +81,18 @@
       <p id="needs-warning" class="notice" role="alert" hidden></p>
       <ul id="needs-list" class="needs-list" role="list" aria-label="Companion needs"></ul>
       <p class="muted needs-updated">Last updated <time id="needs-updated">—</time></p>
+      <section id="tells-panel" class="interview-panel tells-panel" aria-labelledby="tells-title" hidden>
+        <div class="tells-copy">
+          <h3 id="tells-title">Messages to the companion</h3>
+          <p id="tells-status" class="interview-progress" role="status">—</p>
+          <ul id="tells-list" class="tells-list" role="list" aria-label="Messages in place" hidden></ul>
+        </div>
+        <div class="tells-actions">
+          <button id="tells-preview" type="button" aria-controls="tells-list" aria-expanded="false" disabled>Preview</button>
+          <button id="tells-send" type="button" disabled>Send now</button>
+        </div>
+      </section>
+      <p id="tells-warning" class="notice" role="status" hidden></p>
       <section id="substance-panel" class="interview-panel substance-panel" aria-labelledby="substance-title" hidden>
         <div class="substance-copy">
           <h3 id="substance-title">Substance module (optional)</h3>
@@ -99,7 +111,7 @@
           <div><dt>Interview state</dt><dd id="needs-interview-state">—</dd></div>
           <div><dt>Ask calls</dt><dd id="needs-asks">—</dd></div>
           <div><dt>Tell operations</dt><dd id="needs-tells">—</dd></div>
-          <div><dt>Last error</dt><dd id="needs-error">—</dd></div>
+          <div class="needs-diagnostic-wide"><dt>Last error</dt><dd id="needs-error">—</dd></div>
         </dl>
       </details>
     </section>
