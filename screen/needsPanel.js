@@ -202,9 +202,11 @@
     return Number.isSafeInteger(record?.version) && record.version >= 1 && record.version < RECORD_VERSIONS[0];
   }
 
-  // Answered traits, and how many of them the companion did not know: those take the neutral value.
+  // Answered Interview traits, and how many of them the companion did not know: those take the
+  // neutral value. The substance module's own questions are not part of the Interview.
   function describeTraits(traitProfile) {
-    const values = isPlainObject(traitProfile) ? Object.values(traitProfile) : [];
+    const values = isPlainObject(traitProfile)
+      ? INTERVIEW_TRAITS.filter((id) => Object.hasOwn(traitProfile, id)).map((id) => traitProfile[id]) : [];
     const neutral = values.filter((value) => value === 'unknown').length;
     const verified = values.length - neutral;
     return `${verified} ${verified === 1 ? 'trait verified' : 'traits verified'}` +
