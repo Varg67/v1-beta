@@ -253,7 +253,7 @@ async function readSavedClockTimezone() {
 
 async function runApp() {
   if (!isPlainObject(event)) {
-    return { ok: false, status: 'failed', summary: 'The Workshop event is missing or invalid.' };
+    return { ok: false, status: 'failed', code: 'APP_INVALID_EVENT', summary: 'The Workshop event is missing or invalid. [APP_INVALID_EVENT]' };
   }
   if (event.trigger === 'action' && event.action === 'start_needs_interview') {
     const input = event.input;
@@ -268,7 +268,7 @@ async function runApp() {
     const input = event.input;
     // As with the Interview, a `kin` inside `input` is context only.
     if (!isPlainObject(input) || !Object.keys(input).every((key) => key === 'kinId' || key === 'enabled' || key === 'kin')) {
-      return { ok: false, status: 'failed', summary: 'Invalid substance module input.' };
+      return { ok: false, status: 'failed', code: 'NEEDS_INVALID_INPUT', summary: 'Substance module: the action input is invalid. [NEEDS_INVALID_INPUT]' };
     }
     return runSubstanceModule({
       kinId: input.kinId, enabled: input.enabled,
@@ -281,7 +281,7 @@ async function runApp() {
     const input = event.input;
     // As with the Interview, a `kin` inside `input` is context only.
     if (!isPlainObject(input) || !Object.keys(input).every((key) => key === 'kinId' || key === 'kin')) {
-      return { ok: false, status: 'failed', summary: 'Invalid send input.' };
+      return { ok: false, status: 'failed', code: 'NEEDS_INVALID_INPUT', summary: 'Send now: the action input is invalid. [NEEDS_INVALID_INPUT]' };
     }
     return runSendNeedsTells({
       kinId: input.kinId, timeZone: timezone || await readSavedClockTimezone(), ...createNeedsDependencies(NEEDS_ACTION_TIMING),
@@ -290,7 +290,7 @@ async function runApp() {
 
   // Only the Clock's own action reaches the Clock: another one is not its error.
   if (event.trigger === 'action' && event.action !== 'clock_control') {
-    return { ok: false, status: 'failed', summary: 'Unknown action.' };
+    return { ok: false, status: 'failed', code: 'APP_UNKNOWN_ACTION', summary: 'Unknown action. [APP_UNKNOWN_ACTION]' };
   }
   const result = await runClock(event, {
     now,
@@ -308,7 +308,7 @@ async function runApp() {
     // The Needs Asks state times in the run's time zone, the one the Clock uses.
     needsResult = await runNeedsTick({ tick: result.tick, timeZone: result.timeZone, ...createNeedsDependencies() });
   } catch {
-    needsResult = { ok: false, summary: 'Needs processing could not be confirmed.' };
+    needsResult = { ok: false, summary: 'Hourly update: an unexpected error stopped the run. [NEEDS_UNEXPECTED_ERROR]' };
   }
   // The Clock tick is already saved; a failed Needs tick still marks the run as failed.
   return {
@@ -322,7 +322,7 @@ let result;
 try {
   result = await runApp();
 } catch {
-  result = { ok: false, summary: 'The app encountered an unexpected error.' };
+  result = { ok: false, summary: 'The app encountered an unexpected error. [APP_UNEXPECTED_ERROR]' };
 }
 const endSummary = sanitizeEndSummary(result?.summary, Boolean(result?.ok));
 try {

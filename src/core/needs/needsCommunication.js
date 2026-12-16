@@ -334,7 +334,7 @@ export async function communicateNeeds(record, { kinId, communication, now, time
       need.tellOutcomeUnknown = true;
       if (operation === 'send') trackPossibleTell(need, currentTimeMs, choice?.ttlHours);
     }
-    recordDiagnostic(next, 'tell', timestamp, result?.error?.code, 'COMMUNICATION_FAILED');
+    recordDiagnostic(next, 'tell', timestamp, result?.error?.code, 'COMMUNICATION_FAILED', { stage: operation === 'send' ? 'tell' : 'retract', key: tellKey });
     if (isBudgetExhausted(result)) break;
   }
   next.tellPreview = resolveTellPreview(next, now, timeZone);

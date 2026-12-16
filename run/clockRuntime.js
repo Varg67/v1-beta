@@ -71,6 +71,6 @@ export async function runClock(event, {
     } catch {
       // The run summary remains available when storage is unavailable.
     }
-    return { ok: false, summary: diagnostic.message };
+    return { ok: false, code: `CLOCK_${diagnostic.code.toUpperCase()}`, summary: `${diagnostic.message} [CLOCK_${diagnostic.code.toUpperCase()}]` };
   }
 }

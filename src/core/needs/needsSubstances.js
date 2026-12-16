@@ -81,11 +81,11 @@ export async function startSubstanceModule(record, options) {
   if (!isSubstanceModuleEligible(next)) return { record: next, result: SUBSTANCE_MODULE_RESULT.INELIGIBLE };
   if (isSubstanceModuleOn(next)) return { record: next, result: SUBSTANCE_MODULE_RESULT.UNCHANGED };
   const { now, currentTime = () => now } = options;
-  const response = await askNeeds(next, options, buildInterviewPrompt(SUBSTANCE_TRAIT_IDS));
+  const response = await askNeeds(next, options, buildInterviewPrompt(SUBSTANCE_TRAIT_IDS), 'substance');
   if (response?.status !== 'completed') return { record: next, result: SUBSTANCE_MODULE_RESULT.NOT_ANSWERED };
   const answers = readInterviewAnswer(SUBSTANCE_TRAIT_IDS, response.askResponse);
   if (Object.keys(answers).length === 0) {
-    recordDiagnostic(next, 'ask', now.toISOString(), 'INVALID_SUBSTANCE_RESPONSE');
+    recordDiagnostic(next, 'ask', now.toISOString(), 'INVALID_SUBSTANCE_RESPONSE', undefined, { stage: 'substance' });
     return { record: next, result: SUBSTANCE_MODULE_RESULT.UNREAD };
   }
   for (const id of SUBSTANCE_TRAIT_IDS) next.traitProfile[id] = answers[id] ?? UNKNOWN_TRAIT;

@@ -279,7 +279,7 @@ export async function assessNeeds(record, options, needIds, periods, context) {
   const alcoholAsked = isAlcoholAsked(record);
   const energyAsleep = record.sleepState === 'sleeping';
   const polarPrompt = buildPolarPrompt(needIds, periods, { referenceMs, timeZone, situation, alcoholAsked, energyAsleep });
-  const polarResult = await askNeeds(record, options, polarPrompt);
+  const polarResult = await askNeeds(record, options, polarPrompt, 'polar');
   const polarCompleted = polarResult?.status === 'completed';
   const polarResponses = parsePolarResponses(needIds, polarCompleted ? polarResult.askResponse : null);
   const positiveIds = needIds.filter((id) => polarResponses[id] === 'yes');
@@ -305,7 +305,7 @@ export async function assessNeeds(record, options, needIds, periods, context) {
   };
   record.lastAssessment = assessment;
   if (polarCompleted && !confirmed) {
-    recordDiagnostic(record, 'ask', timestamp, 'UNCONFIRMED_POLAR_ASSESSMENT');
+    recordDiagnostic(record, 'ask', timestamp, 'UNCONFIRMED_POLAR_ASSESSMENT', undefined, { stage: 'polar' });
   }
   // Health recovers only in a period confirmed free of new events that changed it.
   outcome.healthNo = polarResponses.health === 'no';
@@ -323,7 +323,7 @@ export async function assessNeeds(record, options, needIds, periods, context) {
   // Alcoholic drinks are listed only under `alcohol` (P48).
   const items = resolveClosedItems({ alcoholAsked });
   const closedPrompt = buildClosedPrompt(positiveIds, periods, limits, { referenceMs, timeZone, items });
-  const closedResult = await askNeeds(record, options, closedPrompt);
+  const closedResult = await askNeeds(record, options, closedPrompt, 'closed');
   if (closedResult?.status !== 'completed') {
     assessment.status = 'partial';
     markAssessmentPending(record, pendingFromAt);
@@ -340,7 +340,7 @@ export async function assessNeeds(record, options, needIds, periods, context) {
   const closedResponse = closedResult.askResponse;
   const markInvalid = () => {
     assessment.status = 'partial';
-    recordDiagnostic(record, 'ask', timestamp, 'INVALID_CLOSED_ASSESSMENT');
+    recordDiagnostic(record, 'ask', timestamp, 'INVALID_CLOSED_ASSESSMENT', undefined, { stage: 'closed' });
   };
   for (const id of positiveIds) {
     const reported = isRecord(closedResponse) ? readField(closedResponse, id) : undefined;
