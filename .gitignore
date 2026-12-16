@@ -1,0 +1,8 @@
+node_modules/
+.DS_Store
+*.log
+# Runtime state the Workshop keeps for the app; samples live in sample/.
+/clock-state.json
+/clock.json
+/clock-diagnostics.json
+/needs-state.json

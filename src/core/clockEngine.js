@@ -8,6 +8,10 @@ const MINUTE_MS = 60_000;
 export const CYCLE_INTERVAL_MINUTES = 60;
 export const CYCLE_INTERVAL_MS = CYCLE_INTERVAL_MINUTES * MINUTE_MS;
 export const FALLBACK_TIMEZONE = 'UTC';
+// The hourly Schedule trigger this engine accepts. It must match the cron of
+// the schedule trigger in kin.json (checked by test/config.test.mjs): the
+// engine counts cycles of CYCLE_INTERVAL_MINUTES, so the cron stays hourly.
+export const CLOCK_SCHEDULE_CRON = '0 * * * *';
 
 const VALID_EXECUTION_STATES = new Set(Object.values(EXECUTION_STATE));
 const CONTROL_TRANSITIONS = {
@@ -233,7 +237,7 @@ export function advanceClock(state, event, currentTime, timezone) {
     lastTickDelayMs: state.lastTickDelayMs,
   };
   let summary;
-  if (event?.trigger === 'schedule' && event.cron === '0 * * * *') {
+  if (event?.trigger === 'schedule' && event.cron === CLOCK_SCHEDULE_CRON) {
     summary = processTick(nextState, currentTimeMs, formatter, sameTimezone);
   } else if (event?.trigger === 'action' && event.action === 'clock_control') {
     summary = applyClockControl(nextState, event.input?.command, currentTimeMs, formatter, sameTimezone);
