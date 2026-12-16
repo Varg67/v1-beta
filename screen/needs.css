@@ -105,3 +105,19 @@
 @container panel (max-width: 430px) { .needs-list { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 360px) { .needs-diagnostic-grid { grid-template-columns: minmax(0, 1fr); } }
 @container panel (max-width: 360px) { .needs-diagnostic-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Segmented Need bars: ten blocks, each worth 10 of the 100 points, so a value
+   reads at a glance. The mask cuts the track and the fill alike; the colours
+   by grade above stay as they are. */
+.need-bar {
+  --need-segments: repeating-linear-gradient(90deg, transparent 0 3px, #000 3px 10%);
+  height: .62rem;
+  /* The first block starts after its gap: line it up with the text. */
+  margin-left: -3px;
+  border-radius: 2px;
+  -webkit-mask: var(--need-segments);
+  mask: var(--need-segments);
+}
+.need-bar-fill { border-radius: 0; }
+@media (forced-colors: active) {
+  .need-bar { border: 0; background: GrayText; forced-color-adjust: none; }
+}
