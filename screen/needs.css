@@ -31,7 +31,19 @@
 .interview-bar { height: .45rem; max-width: 22rem; background: var(--line); border-radius: var(--radius-pill); overflow: hidden; }
 .interview-bar-fill { display: block; width: 0; height: 100%; background: var(--accent); border-radius: inherit; transition: width .4s ease; }
 .interview-time { margin: .3rem 0 0; font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
-@media (prefers-reduced-motion: reduce) { .interview-bar-fill { transition: none; } }
+/* Moving stripes while a run waits for the companion, over the confirmed share. */
+.interview-bar { position: relative; }
+.interview-bar[data-busy]::after {
+  content: ''; position: absolute; inset: 0; width: 35%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: .55; animation: interview-sweep 1.4s ease-in-out infinite;
+}
+@keyframes interview-sweep { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) {
+  .interview-bar-fill { transition: none; }
+  .interview-bar[data-busy]::after { animation: interview-pulse 2s ease-in-out infinite; width: 100%; transform: none; background: var(--accent); }
+}
+@keyframes interview-pulse { 50% { opacity: .15; } }
 .interview-progress, .needs-updated { font-size: .84rem; color: var(--muted); }
 .needs-list {
   margin: 1rem 0 .6rem;

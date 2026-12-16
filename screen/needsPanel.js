@@ -96,6 +96,7 @@
   let readFailure = '';
   let rosterFailure = '';
   let interviewFailure = '';
+  let interviewClickedMs = NaN;
   let substanceFailure = '';
   let busy = false;
   let substanceBusy = false;
@@ -224,9 +225,16 @@
     fields['interview-bar'].setAttribute('aria-valuenow', String(confirmed));
     fields['interview-bar'].setAttribute('aria-valuetext', label);
     fields['interview-fill'].style.width = (total ? (confirmed / total) * 100 : 0) + '%';
-    // The time left is shown only while the Screen is running the window.
-    const timed = busy && record?.interviewStatus === 'in_progress' && Number.isFinite(windowEndsMs);
-    const time = timed ? `${formatRemaining(windowEndsMs - Date.now())} left of 5:00` : '';
+    // While the Screen runs the Interview the bar stays animated, so the wait
+    // for the companion's answer shows as activity between confirmed traits.
+    fields['interview-bar'].toggleAttribute('data-busy', busy);
+    fields['interview-bar'].setAttribute('aria-busy', String(busy));
+    // Until the first run saves its window, the window is counted from the click.
+    const endsMs = Number.isFinite(windowEndsMs) && record?.interviewStatus === 'in_progress'
+      ? windowEndsMs : interviewClickedMs + INTERVIEW_WINDOW_MS;
+    const timed = busy && Number.isFinite(endsMs);
+    const time = timed
+      ? `Waiting for the companion's answers · ${formatRemaining(endsMs - Date.now())} left of 5:00` : '';
     if (fields['interview-time'].textContent !== time) fields['interview-time'].textContent = time;
     fields['interview-time'].hidden = !timed;
   }
@@ -449,6 +457,7 @@
     const kinId = fields.companion.value;
     busy = true;
     interviewFailure = '';
+    interviewClickedMs = Date.now();
     render();
     const poll = setInterval(refreshState, 3500);
     // Counts down the time left of the window between state reads.
