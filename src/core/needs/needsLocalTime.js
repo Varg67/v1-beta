@@ -80,13 +80,30 @@ function offsetAt(timeMs, timeZone) {
   return asUtc - Math.floor(timeMs / MINUTE_MS) * MINUTE_MS;
 }
 
+// A companion may write a time another way: in the template's brackets or
+// quotes ("[12:30]"), with a dot ("12.30"), seconds ("12:30:00"), am/pm
+// ("1:30 PM", "1pm"), an "h" ("13h", "13h30"), as four digits ("1330"), or
+// "24:00" for midnight. Each becomes "HH:MM"; anything else is left as it is.
+export function normalizeLocalTime(text) {
+  let value = text.trim().toLowerCase().replace(/^["'[(]+|["'\]).]+$/gu, '').trim();
+  let match = /^(\d{1,2})(?:[:.h](\d{2}))?(?::\d{2})?\s*([ap])\.?\s*m\.?$/u.exec(value);
+  if (match) {
+    const hour = Number(match[1]);
+    if (hour < 1 || hour > 12) return value;
+    return `${String((hour % 12) + (match[3] === 'p' ? 12 : 0)).padStart(2, '0')}:${match[2] ?? '00'}`;
+  }
+  match = /^(\d{1,2})[.h](\d{2})?$/u.exec(value) ?? /^(\d{2})(\d{2})$/u.exec(value) ?? /^(\d{1,2}):(\d{2}):\d{2}$/u.exec(value);
+  if (match) value = `${match[1]}:${match[2] ?? '00'}`;
+  return value === '24:00' ? '00:00' : value;
+}
+
 // The instant inside [startMs, endMs) whose local time is `text` ("HH:MM").
 // A period shorter than a day holds at most one, except for the hour repeated
 // when daylight saving time ends: the first one counts. A time inside the
 // minute the period starts counts from the start. Null when there is none.
 export function resolveLocalTime(text, startMs, endMs, timeZone) {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !(startMs < endMs)) return null;
-  const match = typeof text === 'string' ? LOCAL_TIME.exec(text.trim()) : null;
+  const match = typeof text === 'string' ? LOCAL_TIME.exec(normalizeLocalTime(text)) : null;
   if (!match) return null;
   const zone = resolveTimeZone(timeZone);
   const hour = Number(match[1]);

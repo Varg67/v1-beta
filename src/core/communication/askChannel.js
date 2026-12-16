@@ -11,7 +11,8 @@ import {
 // may wrap the requested JSON in a Markdown code block or a sentence, so the
 // whole text is tried first, then the first code block, then the text between
 // the first `{` and the last `}`, then each balanced `{...}` in order: the first
-// that parses wins, so a second object or stray braces after it are ignored.
+// that parses and is not the template repeated wins, so a second object or
+// stray braces after it are ignored.
 // Structural validation stays with the consumer. The scan is bounded: an
 // answer is expected within ~1,900 characters.
 const SCAN_MAX_CHARS = 16_000;
@@ -54,16 +55,34 @@ function parseJsonAnswer(text) {
     const braced = firstBrace >= 0 && lastBrace > firstBrace
       ? text.slice(firstBrace, lastBrace + 1)
       : undefined;
+    let echo;
     for (const candidate of [fenced, braced, ...balancedObjects(text)]) {
       if (!candidate?.trim()) continue;
+      let parsed;
       try {
-        return JSON.parse(candidate);
+        parsed = JSON.parse(candidate);
       } catch {
         // Try the next embedded form.
+        continue;
       }
+      if (!isTemplateEcho(parsed)) return parsed;
+      echo ??= { parsed };
     }
+    if (echo) return echo.parsed;
     throw error;
   }
+}
+
+// A companion may repeat the template before its answer: an object still
+// holding a placeholder ("[yes|no|unknown]", "[HH:MM]") is passed over for a
+// later one, and kept only when no other object parses.
+const PLACEHOLDER = /\[[^\]]*(?:\||HH:MM)[^\]]*\]/u;
+
+function isTemplateEcho(value) {
+  if (typeof value === 'string') return PLACEHOLDER.test(value);
+  if (Array.isArray(value)) return value.some(isTemplateEcho);
+  if (value !== null && typeof value === 'object') return Object.values(value).some(isTemplateEcho);
+  return false;
 }
 
 export async function sendAsk({ kinId, askQuestion, responseFormat = 'text', validateResponse }, { execute, grants, currentTime }) {

@@ -1,16 +1,18 @@
 import { isConditionActive } from './balance/balanceConditions.js';
 import { hasCannabis, resolveSubstanceLevels } from './balance/balanceSubstances.js';
 import {
-  ASSESSED_SUBSTANCE_IDS, HOUR_MS, isSubstanceSubject, NEED_IDS, NEEDS_MAX_CLOSED_EVENTS, NEEDS_MAX_CLOSED_TOTAL_ITEMS,
+  ASSESSED_SUBSTANCE_IDS, HOUR_MS, isSubstanceSubject, NEED_IDS, NEEDS_MAX_CLOSED_TOTAL_ITEMS,
   NEEDS_MAX_RECOVERY_EVENTS, NEEDS_MIN_CLOSED_EVENTS, NEEDS_RECOVERY_HOURS_PER_EVENT, RECONCILIATION_ASLEEP_CYCLE_COUNT,
   RECONCILIATION_CYCLE_COUNT, resolveClosedItems, SLEEP_TRANSITIONS,
 } from './needsDefinitions.js';
 import { resolveLocalTime } from './needsLocalTime.js';
-import { matchOption } from './needsOptions.js';
+import { matchOption, matchVolume } from './needsOptions.js';
 import { buildClosedPrompt, buildPolarPrompt } from './needsPrompts.js';
 import { askNeeds, isRecord, parseTimestamp, recordDiagnostic } from './needsState.js';
 import { isAlcoholAsked, isSubstanceInUse } from './needsSubstances.js';
 import { isWarningTellId } from './needsTells.js';
+
+const MINUTE_MS = 60_000;
 import { isNeedEnabled } from './needsTraits.js';
 import { resolveWarningLevel } from './needsWarnings.js';
 
@@ -89,50 +91,72 @@ function clearAssessmentPending(record) {
   record.assessmentPendingSinceAt = null;
 }
 
-const CLOSED_CAP_TRIM_PRIORITY = Object.freeze(['desire', 'hygiene', 'hydration', 'tobacco', 'alcohol', 'bladder']);
+// Over the total, items are taken first from what weighs least on the body:
+// eating, drinking and sleep keep theirs longest.
+const CLOSED_CAP_TRIM_PRIORITY = Object.freeze([
+  'desire', 'hygiene', 'tobacco', 'alcohol', 'cannabis', 'health', 'social', 'bladder', 'hydration', 'energy', 'satiety',
+]);
 
-// Items each Need of a Closed Assessment may list: one per
-// NEEDS_RECOVERY_HOURS_PER_EVENT hours of its period, up to the maximum per
-// Need, and an equal share of the total, bounded by NEEDS_MAX_CLOSED_TOTAL_ITEMS
-// so the answer fits the Ask's response size. Minimums trim in reverse priority
-// when needed so worst-case 11-subject assessments stay within the hard cap.
+// Items each Need of a Closed Assessment may list: its minimum, or one per
+// NEEDS_RECOVERY_HOURS_PER_EVENT hours of its period up to
+// NEEDS_MAX_RECOVERY_EVENTS when that is more. When the Needs together pass
+// NEEDS_MAX_CLOSED_TOTAL_ITEMS, items are taken away in CLOSED_CAP_TRIM_PRIORITY
+// order, each Need keeping at least one, so a long recovered period still
+// holds the meals, drinks and sleep of those hours.
 export function resolveClosedLimits(needIds, periods) {
-  const minimums = Object.fromEntries(needIds.map((id) => [id, NEEDS_MIN_CLOSED_EVENTS[id] ?? 1]));
-  let sumMin = needIds.reduce((sum, id) => sum + minimums[id], 0);
+  const perEventMs = NEEDS_RECOVERY_HOURS_PER_EVENT * HOUR_MS;
+  const limits = Object.fromEntries(needIds.map((id) => {
+    const byPeriod = Math.ceil((periods[id].endMs - periods[id].startMs) / perEventMs);
+    return [id, Math.max(NEEDS_MIN_CLOSED_EVENTS[id] ?? 1, Math.min(NEEDS_MAX_RECOVERY_EVENTS, byPeriod))];
+  }));
+  let total = needIds.reduce((sum, id) => sum + limits[id], 0);
   for (const id of CLOSED_CAP_TRIM_PRIORITY) {
-    while (sumMin > NEEDS_MAX_CLOSED_TOTAL_ITEMS && (minimums[id] ?? 0) > 1) {
-      minimums[id] -= 1;
-      sumMin -= 1;
+    while (total > NEEDS_MAX_CLOSED_TOTAL_ITEMS && (limits[id] ?? 0) > 1) {
+      limits[id] -= 1;
+      total -= 1;
     }
   }
-  const total = Math.min(NEEDS_MAX_CLOSED_TOTAL_ITEMS, Math.max(NEEDS_MAX_CLOSED_EVENTS, sumMin));
-  const share = Math.floor(total / Math.max(1, needIds.length));
-  const perEventMs = NEEDS_RECOVERY_HOURS_PER_EVENT * HOUR_MS;
-  return Object.fromEntries(needIds.map((id) => {
-    const byPeriod = Math.ceil((periods[id].endMs - periods[id].startMs) / perEventMs);
-    return [id, Math.max(minimums[id], Math.min(NEEDS_MAX_RECOVERY_EVENTS, byPeriod, share))];
-  }));
+  return limits;
 }
 
 function normalizeText(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : value;
 }
 
+// Usual ways of saying yes or no, and JSON booleans.
+const POLAR_WORDS = Object.freeze({
+  y: 'yes', yeah: 'yes', yep: 'yes', yup: 'yes', sure: 'yes', true: 'yes', affirmative: 'yes', of_course: 'yes',
+  n: 'no', nope: 'no', nah: 'no', false: 'no', not_at_all: 'no',
+});
+
+function readPolarAnswer(value) {
+  if (value === true) return 'yes';
+  if (value === false) return 'no';
+  const option = matchOption(value, ['yes', 'no']);
+  if (option !== null || typeof value !== 'string') return option;
+  return POLAR_WORDS[value.trim().toLowerCase().replace(/[.!]+$/u, '').trim().replace(/\s+/gu, '_')] ?? null;
+}
+
 // Keys and answers are read regardless of case and surrounding spaces ("Yes",
-// " no "); an exact key takes precedence over a variant. Anything else, a
-// copied placeholder included, counts as "unknown".
+// " no "), and so are the usual ways of saying yes or no ("yep", true); an
+// exact key takes precedence over a variant, and two variants that disagree
+// count as "unknown". Anything else, a copied placeholder included, counts as "unknown".
 function parsePolarResponses(needIds, response) {
   const answers = new Map();
+  const exact = new Set();
   if (isRecord(response)) {
     for (const [key, value] of Object.entries(response)) {
       const needId = normalizeText(key);
-      if (!answers.has(needId) || key === needId) answers.set(needId, normalizeText(value));
+      const answer = readPolarAnswer(value) ?? 'unknown';
+      if (key === needId) {
+        answers.set(needId, answer);
+        exact.add(needId);
+      } else if (!exact.has(needId)) {
+        answers.set(needId, answers.has(needId) && answers.get(needId) !== answer ? 'unknown' : answer);
+      }
     }
   }
-  return Object.fromEntries(needIds.map((id) => {
-    const value = answers.get(id);
-    return [id, matchOption(value, ['yes', 'no']) ?? 'unknown'];
-  }));
+  return Object.fromEntries(needIds.map((id) => [id, answers.get(id) ?? 'unknown']));
 }
 
 // A field of an item, by its exact key or by a variant in case or spaces.
@@ -192,13 +216,17 @@ function readClosedItem(needId, item, period, timeZone, items = resolveClosedIte
   const kind = rule.kinds[kindName];
   const values = {};
   for (const [field, options] of Object.entries(kind.fields)) {
-    const value = readOption(readField(item, field), options);
+    const reported = readField(item, field);
+    const value = field === 'volumeMl' ? matchVolume(reported, options) : readOption(reported, options);
     if (value === null) return null;
     values[field] = value;
   }
   const occurredAtMs = resolveLocalTime(readField(item, 'at'), period.startMs, period.endMs, timeZone);
   if (occurredAtMs === null) return null;
   const occurredAt = new Date(occurredAtMs).toISOString();
+  // The evidence names the minute: "13:00" told as the end of one period and
+  // again as the start of the next is the same event (see readNeedEvents).
+  const evidenceAt = new Date(Math.ceil(occurredAtMs / MINUTE_MS) * MINUTE_MS).toISOString();
   const activity = rule.activity ?? values.transition;
   const fixedValues = kind.fixedFields
     ? Object.values(kind.fixedFields).filter((value) => !(rule.typed && value === kindName))
@@ -206,7 +234,7 @@ function readClosedItem(needId, item, period, timeZone, items = resolveClosedIte
   const categories = rule.activity === null ? [] : [...(rule.typed ? [kindName] : []), ...Object.values(values), ...fixedValues];
   return {
     occurredAtMs,
-    sourceEventId: JSON.stringify([needId, activity, occurredAt, ...categories]),
+    sourceEventId: JSON.stringify([needId, activity, evidenceAt, ...categories]),
     balanceEvent: {
       type: kind.type, occurredAt, status: 'completed',
       ...(kind.type === 'sleep_state'
@@ -224,7 +252,7 @@ function toItemList(reported) {
 }
 
 // The valid items listed for one Need, oldest first, at most `maxEvents`: the
-// oldest valid ones are kept. A single object counts as a one-item list.
+// latest valid ones are kept, as the closest to the companion's state now. A single object counts as a one-item list.
 // Invalid, repeated or excess items are discarded, and so is evidence already
 // consumed by an earlier cycle.
 function readNeedEvents(needId, reported, period, maxEvents, lastEventId, timeZone, closedItems) {
@@ -237,7 +265,7 @@ function readNeedEvents(needId, reported, period, maxEvents, lastEventId, timeZo
     else valid.push(read);
   }
   valid.sort((first, second) => first.occurredAtMs - second.occurredAtMs);
-  const accepted = valid.slice(0, maxEvents).filter(({ sourceEventId }) => sourceEventId !== lastEventId);
+  const accepted = valid.slice(-maxEvents).filter(({ sourceEventId }) => sourceEventId !== lastEventId);
   return { invalid, accepted };
 }
 
@@ -249,10 +277,13 @@ function readNeedEvents(needId, reported, period, maxEvents, lastEventId, timeZo
 function readSleepAnswer(reported, period, maxEvents, timeZone) {
   if (Array.isArray(reported) && reported.length === 0) return { initialState: 'sleeping', transitions: [] };
   const items = toItemList(reported);
-  if (items.length === 0 || items.length > maxEvents) return null;
-  const transitions = items.map((item) => readClosedItem('energy', item, period, timeZone));
-  if (transitions.includes(null)) return null;
-  transitions.sort((first, second) => first.occurredAtMs - second.occurredAtMs);
+  if (items.length === 0) return null;
+  const read = items.map((item) => readClosedItem('energy', item, period, timeZone));
+  if (read.includes(null)) return null;
+  read.sort((first, second) => first.occurredAtMs - second.occurredAtMs);
+  // Over the limit, the latest transitions are kept: they end in the state
+  // the companion is in now, and the first one kept sets the state before it.
+  const transitions = read.slice(-maxEvents);
   if (transitions.some((transition, index) => index > 0 && transition.occurredAtMs === transitions[index - 1].occurredAtMs)) {
     return null;
   }
