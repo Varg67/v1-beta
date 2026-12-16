@@ -32,6 +32,8 @@
   // the loop long before this many runs, which only guards against a record
   // that never leaves `in_progress`.
   const MAX_INTERVIEW_RUNS = 30;
+  // Needs where a higher value is a pressure, not a better condition (NEED_POLARITY).
+  const PRESSURE_NEEDS = Object.freeze(['bladder', 'desire']);
   const NEEDS = [
     ['energy', 'Energy', 'M13 2 4 14h7l-1 8 9-12h-7z'],
     ['health', 'Health', 'M12 20S3 15 3 8a4 4 0 0 1 9-1 4 4 0 0 1 9 1c0 7-9 12-9 12z'],
@@ -175,11 +177,30 @@
     else element.removeAttribute('aria-busy');
   }
 
+  // Bladder and Desire are pressures: for them a rise is worse.
+  function showDelta(nodes, needId, change) {
+    const amount = Math.round(Math.abs(change));
+    if (!amount) {
+      nodes.deltaShown.textContent = '';
+      nodes.deltaSpoken.textContent = '';
+      nodes.delta.removeAttribute('data-trend');
+      nodes.delta.removeAttribute('title');
+      return;
+    }
+    const rising = change > 0;
+    const better = rising !== PRESSURE_NEEDS.includes(needId);
+    const trend = better ? 'better' : 'worse';
+    nodes.deltaShown.textContent = `${rising ? '↑' : '↓'} ${amount}`;
+    nodes.deltaSpoken.textContent = `${rising ? 'up' : 'down'} ${amount} since the last hour, ${trend}`;
+    nodes.delta.dataset.trend = trend;
+    nodes.delta.title = `${rising ? 'Up' : 'Down'} ${amount} since the last hour (${trend})`;
+  }
+
   function renderRows() {
     for (const [needId, label, path] of NEEDS) {
       const row = document.createElement('li');
       row.className = 'need-row';
-      row.dataset.polarity = ['bladder', 'desire'].includes(needId) ? 'pressure' : 'condition';
+      row.dataset.polarity = PRESSURE_NEEDS.includes(needId) ? 'pressure' : 'condition';
       const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       icon.classList.add('need-icon');
       icon.setAttribute('viewBox', '0 0 24 24');
@@ -216,14 +237,22 @@
       meta.className = 'need-meta';
       const band = document.createElement('span');
       band.className = 'need-indicator';
+      // The change since the last hour: an arrow and a whole number shown,
+      // and the same in words for screen readers, with whether it is better
+      // or worse for the companion (the colour says it too).
       const delta = document.createElement('span');
       delta.className = 'need-delta';
+      const deltaShown = document.createElement('span');
+      deltaShown.setAttribute('aria-hidden', 'true');
+      const deltaSpoken = document.createElement('span');
+      deltaSpoken.className = 'visually-hidden';
+      delta.append(deltaShown, deltaSpoken);
       meta.append(band, delta);
 
       content.append(main, meter, meta);
       row.append(icon, content);
       fields.list.append(row);
-      rowFields.set(needId, { row, meter, fill, value, band, delta });
+      rowFields.set(needId, { row, meter, fill, value, band, delta, deltaShown, deltaSpoken });
     }
   }
 
@@ -380,9 +409,7 @@
         nodes.fill.style.width = value + '%';
         nodes.value.textContent = Math.round(value) + ' / 100';
         nodes.band.textContent = bandLabel;
-        const delta = Number.isFinite(need.previousValue) ? value - need.previousValue : 0;
-        const rounded = Number(delta.toFixed(2));
-        nodes.delta.textContent = rounded ? (rounded > 0 ? '+' : '') + rounded : '';
+        showDelta(nodes, needId, Number.isFinite(need.previousValue) ? value - need.previousValue : 0);
       } else {
         nodes.row.removeAttribute('data-band');
         nodes.row.removeAttribute('data-grade');
@@ -392,7 +419,7 @@
         nodes.fill.style.width = '0';
         nodes.value.textContent = '—';
         nodes.band.textContent = off ? 'Off' : '';
-        nodes.delta.textContent = '';
+        showDelta(nodes, needId, 0);
       }
     }
 

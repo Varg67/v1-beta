@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { DESIRE_TRAIT_IDS, INTERVIEW_TRAIT_IDS, INTERVIEW_WINDOW_MS } from '../src/core/needs/needsTraits.js';
 import { NEEDS_SCHEMA_VERSION } from '../src/core/needs/needsState.js';
-import { NEEDS_UNCONFIRMED_FREEZE_AFTER_HOURS } from '../src/core/needs/needsDefinitions.js';
+import { NEED_DEFINITIONS, NEED_POLARITY, NEEDS_UNCONFIRMED_FREEZE_AFTER_HOURS } from '../src/core/needs/needsDefinitions.js';
 import {
   ALCOHOL_LEVELS, CANNABIS_LEVELS, NEED_IDS, TOBACCO_LEVELS, getBalanceBands,
 } from '../src/core/needs/balance/balanceParameters.js';
@@ -52,6 +52,11 @@ test('the Screen shows every Need with every band of the balance catalog', () =>
 test('the Screen names every substance level', () => {
   const levels = Object.fromEntries(panelConstant('SUBSTANCES').map(([id, , , names]) => [id, Object.keys(names)]));
   assert.deepEqual(levels, { alcohol: [...ALCOHOL_LEVELS], cannabis: [...CANNABIS_LEVELS], tobacco: [...TOBACCO_LEVELS] });
+});
+
+test('the Screen colours a change by the same polarity as the engine', () => {
+  const pressure = NEED_IDS.filter((id) => NEED_DEFINITIONS[id].polarity === NEED_POLARITY.HIGHER_IS_PRESSURE);
+  assert.deepEqual(panelConstant('PRESSURE_NEEDS'), pressure);
 });
 
 test('the Screen explains every companion error code and names every stage', async () => {
