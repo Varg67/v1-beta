@@ -36,7 +36,9 @@ export function createWorkshopClient({
   if (typeof command !== 'string' || command.length === 0 || command.includes('\0')) {
     throw new TypeError('Workshop Client command must be a non-empty string without null bytes.');
   }
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1 ||
+  // A function gives each call the time the run has left when it starts.
+  const isTimeout = (value) => Number.isSafeInteger(value) && value >= 1 && value <= 2 ** 31 - 1;
+  if (!(typeof timeoutMs === 'function' || isTimeout(timeoutMs)) ||
       !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1) {
     throw new TypeError('Workshop Client limits must be positive integers within the supported range.');
   }
@@ -47,6 +49,8 @@ export function createWorkshopClient({
       return failure('rejected', ERROR.INVALID_INPUT);
     }
 
+    const callTimeoutMs = typeof timeoutMs === 'function' ? timeoutMs() : timeoutMs;
+    if (!isTimeout(callTimeoutMs)) return failure('rejected', ERROR.INVALID_INPUT);
     let directory;
     let stdoutFile;
     let stderrFile;
@@ -67,7 +71,7 @@ export function createWorkshopClient({
         timer = setTimeout(() => {
           timedOut = true;
           child.kill('SIGKILL');
-        }, timeoutMs);
+        }, callTimeoutMs);
       });
       clearTimeout(timer);
       if (timedOut) return failure('unknown', ERROR.TIMEOUT);

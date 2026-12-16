@@ -8,6 +8,9 @@ import { createCommunicationRuntime } from './communication/communicationRuntime
 import { createWorkshopClient } from './communication/workshopClient.js';
 import { NEEDS_STATE_PATH, runNeedsInterview, runNeedsTick, runSendNeedsTells, runSubstanceModule } from './needsRuntime.js';
 import { NEEDS_SKIP_REASON } from '../src/core/needs/needsDefinitions.js';
+import {
+  ASK_MAX_MS, ASK_MIN_MS, CLI_TIMEOUT_MS, createRunBudget, TELL_MAX_MS, TELL_MIN_MS,
+} from './runBudget.js';
 
 const CLOCK_STATE_PATH = 'clock-state.json';
 const LEGACY_CLOCK_STATE_PATH = 'clock.json';
@@ -17,20 +20,13 @@ const CLOCK_STATE_BACKUP_PATH = 'clock-state.corrupt.json';
 const NEEDS_STATE_BACKUP_PATH = 'needs-state.corrupt.json';
 const MAX_CLI_OUTPUT = 64 * 1024;
 const MAX_NEEDS_STATE_BYTES = 1024 * 1024;
-// The hourly tick may run several Asks and Tells across Kins and still has to
-// save the Needs State and end the run within the 1m run timeout: it keeps the
-// short per-call cap and the tighter communication deadline.
-const NEEDS_COMMUNICATION_DEADLINE_MS = 32_000;
-const NEEDS_CALL_TIMEOUT_MS = 8_000;
-// An Interview or substance Ask waits for a JSON reply with a key per trait,
-// which the companion may take longer than 8s to write. The user actions give
-// each Ask more time and still leave ~20s of the 1m run for saving progress and
-// ending: a read and a write of the state (each up to 5s, a throttled write
-// once more after its Retry-After) and `kin end`. The Interview asks small
-// batches and starts another only while one more Ask fits the deadline: the
-// rest wait for the next run of its 5-minute window.
-const NEEDS_ACTION_COMMUNICATION_DEADLINE_MS = 40_000;
-const NEEDS_ASK_TIMEOUT_MS = 25_000;
+// Each Workshop call starts only if the run can still save and end after it
+// (runBudget.js). An Ask gets the time that is left, from 8s up to 25s. In the
+// hourly tick, Asks also leave room for a few Tells and a second save, so the
+// warnings of a slow companion still go out in the same run.
+const TICK_ASK_RESERVED_CALLS = 3;
+// An Interview Ask leaves room for the progress save that follows it before the run stops.
+const INTERVIEW_ASK_RESERVED_CALLS = 2;
 const MAX_END_SUMMARY_CHARS = 4000;
 
 function isPlainObject(value) {
@@ -134,11 +130,13 @@ async function kin(args, body, maxOutputBytes) {
       await writeFile(stdinPath, body, { flag: 'wx', mode: 0o600 });
       stdin = await open(stdinPath, 'r');
     }
-    const command = spawn('kin', args, { timeout: 5000, stdio: [stdin?.fd ?? 'ignore', stdout.fd, stderr.fd] });
+    const startedAt = performance.now();
+    const command = spawn('kin', args, { timeout: CLI_TIMEOUT_MS, stdio: [stdin?.fd ?? 'ignore', stdout.fd, stderr.fd] });
     const { code, signal } = await new Promise((resolve, reject) => {
       command.once('error', reject);
       command.once('close', (exitCode, exitSignal) => resolve({ code: exitCode, signal: exitSignal }));
     });
+    budget.observeCall(performance.now() - startedAt);
     if (code !== 0) {
       const stderrText = await readOutput(stderrPath).catch(() => '');
       const detail = signal ? `terminated by signal ${signal}` : `exited with code ${code}`;
@@ -175,7 +173,10 @@ async function persistText(path, body, maxBytes = Infinity) {
   } catch (error) {
     if (error.code !== 75 || !/^kin: 429(?:\s|$)/.test(error.stderr ?? '')) throw error;
     // The documented throttling protects writes roughly a second apart, optionally carrying Retry-After.
-    await delay(parseRetryAfterMs(error.stderr));
+    // The write is tried again only if the run can still end after it.
+    const waitMs = parseRetryAfterMs(error.stderr);
+    if (!budget.canRetryWrite(waitMs)) throw error;
+    await delay(waitMs);
     await kin(args, body);
   }
 }
@@ -191,7 +192,7 @@ async function listKins() {
   return kins.map(({ id }) => id);
 }
 
-const runtimeStartedAt = performance.now();
+const budget = createRunBudget();
 const now = new Date();
 const timezone = process.env.TZ;
 let event;
@@ -201,22 +202,30 @@ try {
 } catch {
   event = null;
 }
-function createNeedsDependencies({
-  askTimeoutMs = NEEDS_CALL_TIMEOUT_MS,
-  deadlineMs = NEEDS_COMMUNICATION_DEADLINE_MS,
-} = {}) {
-  // Tells and retracts keep the short cap even when Asks get more time, so a
-  // stuck Tell cannot eat the budget the run needs to save and end.
+function createNeedsDependencies({ askReservedCalls = 0 } = {}) {
+  const askTimeoutMs = () => budget.callTimeoutMs(ASK_MIN_MS, ASK_MAX_MS, askReservedCalls);
+  // A Tell starts only if it has time to finish at the pace of this run's slowest call.
+  const tellTimeoutMs = () => budget.callTimeoutMs(Math.max(TELL_MIN_MS, Math.ceil(budget.slowestCallMs() * 1.5)), TELL_MAX_MS);
   const askCommunication = createCommunicationRuntime({
-    workshopClient: createWorkshopClient({ timeoutMs: askTimeoutMs }), grants: manifest.grants,
+    workshopClient: createWorkshopClient({ timeoutMs: () => Math.max(1, askTimeoutMs()) }), grants: manifest.grants,
   });
-  const tellCommunication = askTimeoutMs === NEEDS_CALL_TIMEOUT_MS ? askCommunication : createCommunicationRuntime({
-    workshopClient: createWorkshopClient({ timeoutMs: NEEDS_CALL_TIMEOUT_MS }), grants: manifest.grants,
+  // Tells and retracts keep a short cap, so a stuck Tell cannot eat the time
+  // the run needs to save and end. Their time counts as a Workshop call.
+  const tellClient = createWorkshopClient({ timeoutMs: () => Math.max(1, tellTimeoutMs()) });
+  const tellCommunication = createCommunicationRuntime({
+    workshopClient: {
+      async execute(args) {
+        const startedAt = performance.now();
+        const result = await tellClient.execute(args);
+        budget.observeCall(performance.now() - startedAt);
+        return result;
+      },
+    },
+    grants: manifest.grants,
   });
-  // A call starts only if it can time out before the deadline, so each one is
-  // checked against its own cap.
+  // A call starts only when the run has time for it and still for saving and ending.
   function limit(method, timeoutMs) {
-    return (...args) => performance.now() - runtimeStartedAt + timeoutMs <= deadlineMs
+    return (...args) => timeoutMs() > 0
       ? method(...args)
       : Promise.resolve({ status: 'skipped', error: { code: NEEDS_SKIP_REASON.RUN_BUDGET_EXHAUSTED } });
   }
@@ -228,8 +237,8 @@ function createNeedsDependencies({
     backupState: (text) => persistText(NEEDS_STATE_BACKUP_PATH, text, MAX_NEEDS_STATE_BYTES),
     communication: {
       sendAsk: limit(askCommunication.sendAsk, askTimeoutMs),
-      sendTell: limit(tellCommunication.sendTell, NEEDS_CALL_TIMEOUT_MS),
-      retractTell: limit(tellCommunication.retractTell, NEEDS_CALL_TIMEOUT_MS),
+      sendTell: limit(tellCommunication.sendTell, tellTimeoutMs),
+      retractTell: limit(tellCommunication.retractTell, tellTimeoutMs),
     },
   };
 }
@@ -237,9 +246,6 @@ function createNeedsDependencies({
 // Actions of the Needs System: none of them is the Clock's.
 const NEEDS_ACTIONS = Object.freeze(['start_needs_interview', 'set_substance_module', 'send_needs_tells']);
 
-const NEEDS_ACTION_TIMING = Object.freeze({
-  askTimeoutMs: NEEDS_ASK_TIMEOUT_MS, deadlineMs: NEEDS_ACTION_COMMUNICATION_DEADLINE_MS,
-});
 
 // The Workshop does not always set TZ: the Clock's saved timezone stands in.
 async function readSavedClockTimezone() {
@@ -262,7 +268,10 @@ async function runApp() {
     const isInterviewInput = isPlainObject(input) && Object.hasOwn(input, 'kinId') &&
       Object.keys(input).every((key) => key === 'kinId' || key === 'kin');
     const kinId = isInterviewInput ? input.kinId : null;
-    return runNeedsInterview({ kinId, currentTime: () => new Date(), ...createNeedsDependencies(NEEDS_ACTION_TIMING) });
+    return runNeedsInterview({
+      kinId, currentTime: () => new Date(),
+      ...createNeedsDependencies({ askReservedCalls: INTERVIEW_ASK_RESERVED_CALLS }),
+    });
   }
   if (event.trigger === 'action' && event.action === 'set_substance_module') {
     const input = event.input;
@@ -273,7 +282,7 @@ async function runApp() {
     return runSubstanceModule({
       kinId: input.kinId, enabled: input.enabled,
       currentTime: () => new Date(), timeZone: timezone || await readSavedClockTimezone(),
-      ...createNeedsDependencies(NEEDS_ACTION_TIMING),
+      ...createNeedsDependencies(),
     });
   }
 
@@ -284,7 +293,7 @@ async function runApp() {
       return { ok: false, status: 'failed', code: 'NEEDS_INVALID_INPUT', summary: 'Send now: the action input is invalid. [NEEDS_INVALID_INPUT]' };
     }
     return runSendNeedsTells({
-      kinId: input.kinId, timeZone: timezone || await readSavedClockTimezone(), ...createNeedsDependencies(NEEDS_ACTION_TIMING),
+      kinId: input.kinId, timeZone: timezone || await readSavedClockTimezone(), ...createNeedsDependencies(),
     });
   }
 
@@ -306,7 +315,10 @@ async function runApp() {
   let needsResult;
   try {
     // The Needs Asks state times in the run's time zone, the one the Clock uses.
-    needsResult = await runNeedsTick({ tick: result.tick, timeZone: result.timeZone, ...createNeedsDependencies() });
+    needsResult = await runNeedsTick({
+      tick: result.tick, timeZone: result.timeZone,
+      ...createNeedsDependencies({ askReservedCalls: TICK_ASK_RESERVED_CALLS }),
+    });
   } catch {
     needsResult = { ok: false, summary: 'Hourly update: an unexpected error stopped the run. [NEEDS_UNEXPECTED_ERROR]' };
   }
