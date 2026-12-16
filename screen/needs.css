@@ -66,14 +66,17 @@
 .need-value { font-variant-numeric: tabular-nums; }
 .need-bar { height: .4rem; margin: .33rem 0 .2rem; background: var(--line); border-radius: var(--radius-pill); overflow: hidden; }
 .need-bar-fill { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
-.need-row[data-polarity="condition"][data-grade="moderate"] .need-bar-fill { background: var(--accent); }
+/* Amber for moderate and red for low or critical, in both themes, so the
+   grade does not share a colour with the theme's accent or with "good". */
+.need-row[data-polarity="condition"][data-grade="moderate"] .need-bar-fill { background: var(--warn); }
 .need-row[data-polarity="condition"]:is([data-grade="low"], [data-grade="critical"]) .need-bar-fill { background: var(--danger); }
 .need-row[data-polarity="pressure"] .need-bar-fill {
   background: repeating-linear-gradient(135deg, var(--accent) 0 5px, var(--accent-deep) 5px 8px);
 }
 .need-indicator, .need-delta { color: var(--muted); font-size: .75rem; }
-.need-row[data-grade="low"] .need-indicator { color: var(--accent-deep); font-weight: 650; }
-.need-row[data-grade="critical"] .need-indicator { color: var(--danger); font-weight: 650; }
+.need-row[data-grade="moderate"] .need-indicator { color: var(--warn); }
+.need-row[data-grade="low"] .need-indicator { color: var(--danger); font-weight: 650; }
+.need-row[data-grade="critical"] .need-indicator { color: var(--danger); font-weight: 800; text-transform: uppercase; letter-spacing: .02em; }
 .need-row[data-off] .need-main, .need-row[data-off] .need-icon { color: var(--muted); }
 .needs-diagnostics { margin-top: .7rem; font-size: .84rem; }
 .needs-diagnostics summary { cursor: pointer; min-height: 44px; align-content: center; font-weight: 650; }
