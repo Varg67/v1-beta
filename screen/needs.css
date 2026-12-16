@@ -85,6 +85,14 @@
 .companion-field select:focus-visible, .needs-diagnostics summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 /* Substance Module (stage 3): an optional section, levels by name only. */
 .substance-panel { align-items: flex-start; }
+.tells-panel { align-items: flex-start; }
+.tells-copy { flex: 1 1 14rem; min-width: 0; }
+.tells-actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+.tells-list { list-style: none; margin: .45rem 0 0; padding: 0; font-size: .81rem; }
+.tells-list li { display: grid; gap: .1rem; border-bottom: 1px solid var(--line); padding: .3rem 0; }
+.tells-need { color: var(--muted); font-size: .75rem; }
+.tells-list q { quotes: '“' '”'; }
+.notice.notice-ok { color: var(--ok); border-color: var(--ok); background: var(--ok-tint, transparent); }
 .substance-copy { flex: 1 1 16rem; min-width: 0; }
 .substance-notice { margin: .45rem 0 0; font-size: .81rem; color: var(--muted); }
 .substance-list { margin: .5rem 0 0; padding: 0; list-style: none; display: grid; gap: .25rem; font-size: .86rem; }

@@ -6,7 +6,7 @@ import manifest from '../kin.json' with { type: 'json' };
 import { runClock } from './clockRuntime.js';
 import { createCommunicationRuntime } from './communication/communicationRuntime.js';
 import { createWorkshopClient } from './communication/workshopClient.js';
-import { NEEDS_STATE_PATH, runNeedsInterview, runNeedsTick, runSubstanceModule } from './needsRuntime.js';
+import { NEEDS_STATE_PATH, runNeedsInterview, runNeedsTick, runSendNeedsTells, runSubstanceModule } from './needsRuntime.js';
 import { NEEDS_SKIP_REASON } from '../src/core/needs/needsDefinitions.js';
 
 const CLOCK_STATE_PATH = 'clock-state.json';
@@ -234,6 +234,9 @@ function createNeedsDependencies({
   };
 }
 
+// Actions of the Needs System: none of them is the Clock's.
+const NEEDS_ACTIONS = Object.freeze(['start_needs_interview', 'set_substance_module', 'send_needs_tells']);
+
 const NEEDS_ACTION_TIMING = Object.freeze({
   askTimeoutMs: NEEDS_ASK_TIMEOUT_MS, deadlineMs: NEEDS_ACTION_COMMUNICATION_DEADLINE_MS,
 });
@@ -271,6 +274,17 @@ async function runApp() {
       kinId: input.kinId, enabled: input.enabled,
       currentTime: () => new Date(), timeZone: timezone || await readSavedClockTimezone(),
       ...createNeedsDependencies(NEEDS_ACTION_TIMING),
+    });
+  }
+
+  if (event.trigger === 'action' && event.action === 'send_needs_tells') {
+    const input = event.input;
+    // As with the Interview, a `kin` inside `input` is context only.
+    if (!isPlainObject(input) || !Object.keys(input).every((key) => key === 'kinId' || key === 'kin')) {
+      return { ok: false, status: 'failed', summary: 'Invalid send input.' };
+    }
+    return runSendNeedsTells({
+      kinId: input.kinId, timeZone: timezone || await readSavedClockTimezone(), ...createNeedsDependencies(NEEDS_ACTION_TIMING),
     });
   }
 
@@ -317,7 +331,7 @@ try {
 } catch {
   const message = 'The Workshop did not confirm finalizing the run.';
   // The Needs actions are not the Clock's: their failure to finalize is not a Clock diagnostic.
-  if (result?.ok && event?.action !== 'start_needs_interview' && event?.action !== 'set_substance_module') {
+  if (result?.ok && !NEEDS_ACTIONS.includes(event?.action)) {
     try {
       await persist(CLOCK_DIAGNOSTICS_PATH, { recordedAt: now.toISOString(), code: 'end_failed', message });
     } catch {

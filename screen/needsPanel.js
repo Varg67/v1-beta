@@ -5,6 +5,7 @@
   const STATE_PATH = 'needs-state.json';
   const INTERVIEW_ACTION = 'start_needs_interview';
   const SUBSTANCE_ACTION = 'set_substance_module';
+  const SEND_TELLS_ACTION = 'send_needs_tells';
   // Substance Module (stage 3): each substance by the name of its level, never
   // by an amount, mirroring the balance catalog.
   const SUBSTANCES = [
@@ -91,6 +92,8 @@
   const rowFields = new Map();
   const substanceFields = Object.fromEntries(['panel', 'status', 'notice', 'list', 'toggle', 'warning']
     .map((id) => [id, document.getElementById('substance-' + id)]));
+  const tellsFields = Object.fromEntries(['panel', 'status', 'list', 'preview', 'send', 'warning']
+    .map((id) => [id, document.getElementById('tells-' + id)]));
   let roster = [];
   let companions = {};
   let readFailure = '';
@@ -103,6 +106,11 @@
   let substanceFailure = '';
   let busy = false;
   let substanceBusy = false;
+  // "Send now" and the preview of the messages in place.
+  let tellsBusy = false;
+  let tellsFailure = '';
+  let tellsResult = '';
+  let tellsOpen = false;
   let stateKnown = false;
   let rosterKnown = false;
   let rosterRequest;
@@ -296,17 +304,17 @@
     renderInterviewMeter(record, !complete && knownCompanion && !stateBlocked && !rosterBlocked && !invalidRecord &&
       (busy || phase === 'interviewing'));
     const actionBusy = otherActionBusy();
-    fields.companion.disabled = busy || substanceBusy || actionBusy || !roster.length;
+    fields.companion.disabled = busy || substanceBusy || tellsBusy || actionBusy || !roster.length;
     // While this Screen interviews, the button stays focusable (aria-disabled)
     // so keyboard focus is not dropped; the click handler ignores it.
     const resetMode = !busy && (stateCorrupt || invalidRecord);
-    fields.interview.disabled = !busy && (substanceBusy || actionBusy || !knownCompanion || rosterBlocked ||
+    fields.interview.disabled = !busy && (substanceBusy || tellsBusy || actionBusy || !knownCompanion || rosterBlocked ||
       (!resetMode && (!stateKnown || stateBlocked || complete)));
     if (busy) fields.interview.setAttribute('aria-disabled', 'true');
     else fields.interview.removeAttribute('aria-disabled');
     setBusyAttribute(fields.interview, busy);
     fields.interview.hidden = complete && !resetMode;
-    fields.refresh.disabled = busy || substanceBusy || actionBusy || !!rosterRequest || !!stateRequest;
+    fields.refresh.disabled = busy || substanceBusy || tellsBusy || actionBusy || !!rosterRequest || !!stateRequest;
     const buttonLabel = busy ? 'Interviewing…' : resetMode ? 'Reset and restart interview' : phase === 'interviewing' ? 'Resume interview' : 'Start interview';
     if (fields.interview.textContent !== buttonLabel) fields.interview.textContent = buttonLabel;
     const pendingSinceMs = complete ? parseIsoTimestamp(record?.assessmentPendingSinceAt) : NaN;
@@ -358,6 +366,7 @@
     }
 
     renderSubstances(complete ? record : undefined, knownCompanion && !stateBlocked && !rosterBlocked && !invalidRecord);
+    renderTells(complete ? record : undefined, knownCompanion && !stateBlocked && !rosterBlocked && !invalidRecord);
 
     const updatedAt = record?.lastProcessedAt ?? record?.interviewCompletedAt;
     const validUpdatedAt = Number.isFinite(parseIsoTimestamp(updatedAt));
@@ -389,6 +398,50 @@
 
   // The optional section: shown only for an adult companion whose Interview is
   // complete. Off, it shows the notice and "Turn on"; on, each substance's level.
+  // The Need, or substance, a Tell key speaks for: `needs.<id>` or `needs.<id>.event`.
+  function describeTellKey(key) {
+    const [, id, channel] = /^needs\.([a-z]+)(?:\.(event))?$/u.exec(key) ?? [];
+    const label = NEEDS.find(([needId]) => needId === id)?.[1] ?? SUBSTANCES.find(([substanceId]) => substanceId === id)?.[1] ?? id;
+    return channel ? `${label} · event` : label;
+  }
+
+  // The messages in place as the last hourly update or "Send now" left them
+  // (record.tellPreview): read from the stored record, without calling the companion.
+  function renderTells(record, usable) {
+    const simulating = record?.simulationPhase === 'simulating';
+    tellsFields.panel.hidden = record === undefined;
+    const preview = record?.tellPreview;
+    const tells = Array.isArray(preview?.tells) ? preview.tells.filter((tell) =>
+      isPlainObject(tell) && typeof tell.key === 'string' && typeof tell.text === 'string') : [];
+    const at = parseIsoTimestamp(preview?.at);
+    const status = tellsBusy ? 'Sending…' : !simulating ? 'Messages start after the first hourly update.'
+      : !preview ? 'No messages yet. They appear after the next hourly update.'
+      : `${tells.length ? `${tells.length} message${tells.length === 1 ? '' : 's'} in place` : 'No message in place'}` +
+        (Number.isFinite(at) ? ` · as of ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '');
+    if (tellsFields.status.textContent !== status) tellsFields.status.textContent = status;
+    tellsFields.preview.disabled = !simulating || !preview;
+    tellsFields.preview.setAttribute('aria-expanded', String(tellsOpen && !tellsFields.preview.disabled));
+    tellsFields.preview.textContent = tellsOpen ? 'Hide preview' : 'Preview';
+    tellsFields.send.disabled = !simulating || !usable || busy || substanceBusy || tellsBusy || otherActionBusy();
+    setBusyAttribute(tellsFields.send, tellsBusy);
+    tellsFields.list.hidden = !tellsOpen || tellsFields.preview.disabled;
+    const rows = tells.length ? tells.map(({ key, text }) => {
+      const row = document.createElement('li');
+      const name = document.createElement('span');
+      name.className = 'tells-need';
+      name.textContent = describeTellKey(key);
+      const message = document.createElement('q');
+      message.textContent = text;
+      row.append(name, message);
+      return row;
+    }) : [Object.assign(document.createElement('li'), { textContent: 'Nothing would be sent now: no Need has a message.' })];
+    tellsFields.list.replaceChildren(...rows);
+    const warning = record === undefined ? '' : tellsFailure || tellsResult;
+    if (tellsFields.warning.textContent !== warning) tellsFields.warning.textContent = warning;
+    tellsFields.warning.hidden = !warning;
+    tellsFields.warning.classList.toggle('notice-ok', !tellsFailure && !!tellsResult);
+  }
+
   function renderSubstances(record, usable) {
     const module = record?.substanceModule;
     const eligible = record !== undefined && record.traitProfile.adult === 'yes' &&
@@ -400,7 +453,7 @@
     substanceFields.notice.hidden = on;
     substanceFields.toggle.textContent = on ? 'Turn off' : 'Turn on';
     substanceFields.toggle.classList.toggle('primary', !on);
-    substanceFields.toggle.disabled = !eligible || !usable || busy || substanceBusy || otherActionBusy();
+    substanceFields.toggle.disabled = !eligible || !usable || busy || substanceBusy || tellsBusy || otherActionBusy();
     setBusyAttribute(substanceFields.toggle, substanceBusy);
     substanceFields.list.hidden = !on;
     const rows = on ? SUBSTANCES.map(([id, label, none, levels]) => {
@@ -524,7 +577,7 @@
   const recordOf = (kinId) => Object.hasOwn(companions, kinId) ? companions[kinId] : undefined;
 
   fields.interview.addEventListener('click', async () => {
-    if (busy || substanceBusy || otherActionBusy() || fields.interview.disabled) return;
+    if (busy || substanceBusy || tellsBusy || otherActionBusy() || fields.interview.disabled) return;
     const kinId = fields.companion.value;
     // Resuming a window that already ended: the first run only closes it as
     // `incomplete`, so the Screen starts once more and a new window opens.
@@ -584,7 +637,7 @@
     }
   });
   substanceFields.toggle.addEventListener('click', async () => {
-    if (busy || substanceBusy || otherActionBusy() || substanceFields.toggle.disabled) return;
+    if (busy || substanceBusy || tellsBusy || otherActionBusy() || substanceFields.toggle.disabled) return;
     const kinId = fields.companion.value;
     const record = Object.hasOwn(companions, kinId) ? companions[kinId] : undefined;
     const enabled = record?.substanceModule?.status !== 'on';
@@ -604,13 +657,43 @@
       render();
     }
   });
+  tellsFields.preview.addEventListener('click', () => {
+    if (tellsFields.preview.disabled) return;
+    tellsOpen = !tellsOpen;
+    render();
+  });
+  tellsFields.send.addEventListener('click', async () => {
+    if (busy || substanceBusy || tellsBusy || otherActionBusy() || tellsFields.send.disabled) return;
+    const kinId = fields.companion.value;
+    tellsBusy = true;
+    tellsFailure = '';
+    tellsResult = '';
+    render();
+    try {
+      const reply = await request({ kin: 'action', name: SEND_TELLS_ACTION, input: { kinId } }, 130000);
+      if (reply.ok !== true) {
+        tellsFailure = typeof reply.summary === 'string' ? reply.summary : 'The messages were not sent. Please try again.';
+      } else {
+        tellsResult = typeof reply.summary === 'string' && reply.summary ? reply.summary : 'Messages sent.';
+      }
+    } catch {
+      tellsFailure = 'The Workshop did not confirm sending the messages.';
+    } finally {
+      await stateRequest;
+      await refreshState();
+      tellsBusy = false;
+      render();
+    }
+  });
   fields.companion.addEventListener('change', () => {
     interviewFailure = '';
     substanceFailure = '';
+    tellsFailure = '';
+    tellsResult = '';
     render();
   });
   fields.refresh.addEventListener('click', () => {
-    if (busy || substanceBusy || otherActionBusy() || fields.refresh.disabled) return;
+    if (busy || substanceBusy || tellsBusy || otherActionBusy() || fields.refresh.disabled) return;
     interviewFailure = '';
     substanceFailure = '';
     refreshRoster();
@@ -620,7 +703,7 @@
 
   workshopBridge.subscribe?.((event) => {
     if (event?.type === 'cycleCompleted') {
-      if (!busy && !substanceBusy) refreshState();
+      if (!busy && !substanceBusy && !tellsBusy) refreshState();
     } else if (event?.type === 'actionBusy') {
       render();
     }
@@ -630,12 +713,12 @@
   refreshRoster();
   refreshState();
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !busy && !substanceBusy) {
+    if (!document.hidden && !busy && !substanceBusy && !tellsBusy) {
       refreshRoster();
       refreshState();
     }
   });
   setInterval(() => {
-    if (!document.hidden && !busy && !substanceBusy) refreshState();
+    if (!document.hidden && !busy && !substanceBusy && !tellsBusy) refreshState();
   }, 300000);
 })();

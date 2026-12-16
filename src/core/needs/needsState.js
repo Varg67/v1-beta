@@ -286,6 +286,16 @@ function validateInterviewProgress(record, version) {
     Number.isSafeInteger(count) && count >= 1 && count < INTERVIEW_MAX_TRAIT_ASKS);
 }
 
+// The Tells in place as the last Tick or "Send now" left them (needsCommunication.js):
+// optional, since records written before it have none.
+const TELL_PREVIEW_MAX_TELLS = 32;
+function isTellPreview(preview) {
+  return isRecord(preview) && Number.isFinite(parseTimestamp(preview.at)) && Array.isArray(preview.tells) &&
+    preview.tells.length <= TELL_PREVIEW_MAX_TELLS && preview.tells.every((tell) => isRecord(tell) &&
+      typeof tell.key === 'string' && /^needs\.[a-z]+(?:\.event)?$/u.test(tell.key) &&
+      typeof tell.text === 'string' && tell.text.length > 0 && tell.text.length <= 1000);
+}
+
 export function validateNeedsRecord(record) {
   return validateRecordVersion(record, NEEDS_SCHEMA_VERSION);
 }
@@ -307,6 +317,7 @@ function validateRecordVersion(record, version) {
   if (!validateInterviewProgress(record, version)) return false;
   if (version === NEEDS_SCHEMA_VERSION ? !validateSubstanceModule(record)
     : record.substanceModule !== undefined || record.substances !== undefined) return false;
+  if (record.tellPreview !== undefined && !isTellPreview(record.tellPreview)) return false;
   // Optional: records written before the field existed have no pending assessment.
   if (record.assessmentPendingSinceAt !== undefined && !isNullableTimestamp(record.assessmentPendingSinceAt)) return false;
   if (version === UPGRADABLE_SCHEMA_VERSION

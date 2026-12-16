@@ -239,6 +239,44 @@ export async function runSubstanceModule({ kinId, enabled, now, currentTime, tim
   }
 }
 
+// "Send now": tells the companion again, at once, every Tell in place, with
+// the texts of the hourly cycle. It asks nothing and changes no Need: the next
+// Tick runs as it would have.
+export async function runSendNeedsTells({ kinId, now, timeZone, listKins, readState, writeState, communication }) {
+  if (!isValidKinId(kinId)) return needsFailure('A valid companion must be selected.');
+  if (!isValidDate(now)) return needsFailure('Send time is invalid.');
+  try {
+    if (!await isKinAttached(listKins, kinId)) return needsFailure('The companion is not attached to this app.');
+    const state = await loadState(readState);
+    const record = Object.hasOwn(state.companions, kinId) ? state.companions[kinId] : undefined;
+    if (record === undefined || isOutdatedNeedsRecord(record) || !validateNeedsRecord(record)) {
+      return needsFailure('The companion has no Needs to send yet.');
+    }
+    if (record.simulationPhase !== 'simulating') {
+      return needsFailure('Messages can be sent after the first hourly update.');
+    }
+    const commit = createStateWriter({ readState, writeState }, state);
+    state.companions[kinId] = prepareNeedsCommunication(record, now, timeZone, { resend: true });
+    await commitOne(commit, kinId, state.companions[kinId]);
+    const sends = state.companions[kinId].tellPreview?.tells.length ?? 0;
+    const communicated = await communicateNeeds(record, { kinId, now, timeZone, communication, resend: true });
+    if (JSON.stringify(communicated) !== JSON.stringify(state.companions[kinId])) {
+      state.companions[kinId] = communicated;
+      await commitOne(commit, kinId, communicated);
+    }
+    const failed = communicated.diagnostics?.lastError?.recordedAt === now.toISOString() &&
+      communicated.diagnostics.lastError.channel === 'tell';
+    if (failed) return needsFailure('Some messages could not be confirmed. The next hourly update tries again.');
+    if (!sends) return { ok: true, status: 'skipped', summary: 'Nothing to send: no message is in place now.' };
+    return { ok: true, status: 'completed', summary: `Sent ${sends} message${sends === 1 ? '' : 's'} now.` };
+  } catch (error) {
+    if (error instanceof NeedsStateConflict) {
+      return needsFailure('The companion record changed while sending. Try again.');
+    }
+    return needsFailure('The messages could not be sent.');
+  }
+}
+
 export async function runNeedsTick({ tick, now, timeZone, listKins, readState, writeState, communication }) {
   if (tick === undefined || tick === null) return { ok: true, status: 'skipped', summary: '' };
   if (!isRecord(tick) || !isValidDate(now) || !Number.isFinite(parseTimestamp(tick.cycleId)) ||
