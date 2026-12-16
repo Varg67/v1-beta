@@ -4,10 +4,10 @@ import {
 } from './needsDefinitions.js';
 import { resolveLocalHour } from './needsLocalTime.js';
 import {
-  cloneNeedsRecord, isBudgetExhausted, isSubstanceModuleOn, parseTimestamp, recordDiagnostic,
+  cloneNeedsRecord, createEventTellState, isBudgetExhausted, isSubstanceModuleOn, parseTimestamp, recordDiagnostic,
 } from './needsState.js';
 import {
-  describeTell, isToldAsleep, isWarningTellId, isWorseTell, resolveTellChoice, resolveTellSeverity,
+  describeTell, isToldAsleep, isWarningTellId, isWorseTell, resolveEventChoice, resolveTellChoice, resolveTellSeverity,
 } from './needsTells.js';
 import { isNeedEnabled, resolveNeedsTraits } from './needsTraits.js';
 import { resolveWarningShifts, WARNING_IDS } from './needsWarnings.js';
@@ -41,11 +41,24 @@ function isAsleepHeld(record, currentTimeMs) {
   return record.sleepState === 'sleeping' && currentTimeMs - sleepingSinceMs < NEEDS_SLEEP_HOLD_MAX_HOURS * HOUR_MS;
 }
 
-// The Tell Candidate to communicate now: the one the Need is told with (null
-// when nothing is told), or the one already told while a worsening is held.
-function resolveTargetTell(id, need, context) {
+// The Tell Candidate of a subject's key: its band Tell, or its Event Tell on
+// the event key. `need` is the Need's record state; `state` is the key's.
+function resolveSubjectChoice(subject, record, context) {
+  const need = bandState(record, subject.id);
   const needContext = { ...context, need };
-  const told = isTold(id, context) ? resolveTellChoice(id, need.currentValue, needContext) : null;
+  if (!isTold(subject.id, context)) return null;
+  return subject.channel === EVENT_CHANNEL
+    ? resolveEventChoice(subject.id, needContext)
+    : resolveTellChoice(subject.id, need.currentValue, needContext);
+}
+
+// The Tell Candidate to communicate now: the one the key is told with (null
+// when nothing is told), or the one already told while a worsening is held.
+function resolveTargetTell(subject, record, context) {
+  const { id } = subject;
+  const need = tellState(record, subject);
+  const needContext = { ...context, need: bandState(record, id) };
+  const told = resolveSubjectChoice(subject, record, context);
   const tellId = told?.tellId ?? null;
   if (context.asleep && isSubstanceId(id) && tellId !== null && tellId !== need.lastCommunicatedTellId) {
     return { choice: null, held: true };
@@ -69,8 +82,9 @@ function stopTellOperation(need, currentTimeMs) {
   return null;
 }
 
-function chooseTellOperation(id, need, context) {
-  const { choice, held } = resolveTargetTell(id, need, context);
+function chooseTellOperation(subject, record, context) {
+  const need = tellState(record, subject);
+  const { choice, held } = resolveTargetTell(subject, record, context);
   // Nothing was communicated yet, or the Event Tell held in place has ended:
   // wait for a confirmed assessment, or for waking.
   if (held && choice === null) return null;
@@ -88,8 +102,21 @@ function chooseTellOperation(id, need, context) {
 }
 
 const OPERATION_ORDER = Object.freeze({ clear: 0, send: 1, retract: 2 });
-// Each Tell key: one per Need, and one per substance of the Substance Module (P15).
-const TELL_SUBJECT_IDS = Object.freeze([...NEED_IDS, ...SUBSTANCE_IDS]);
+// Each Tell key: two per Need (its band warning, and its Event Tell on
+// `needs.<needId>.event`), and one per substance of the Substance Module (P15).
+const BAND_CHANNEL = 'band';
+const EVENT_CHANNEL = 'event';
+const TELL_SUBJECTS = Object.freeze([
+  ...NEED_IDS.map((id) => Object.freeze({ id, channel: BAND_CHANNEL })),
+  ...SUBSTANCE_IDS.map((id) => Object.freeze({ id, channel: BAND_CHANNEL })),
+  ...NEED_IDS.map((id) => Object.freeze({ id, channel: EVENT_CHANNEL })),
+]);
+
+export function resolveTellKey({ id, channel }) {
+  return channel === EVENT_CHANNEL ? `needs.${id}.event` : `needs.${id}`;
+}
+
+const EMPTY_EVENT_STATE = Object.freeze(createEventTellState());
 
 function isSubstanceId(id) {
   return SUBSTANCE_IDS.includes(id);
@@ -106,9 +133,21 @@ function isTold(id, context) {
   return isSubstanceId(id) ? context.substancesOn : isNeedEnabled(id, context.traitProfile);
 }
 
-function tellState(record, id) {
+function bandState(record, id) {
   return isSubstanceId(id) ? record.substances[id] : record.needs[id];
 }
+
+// A record saved before the event keys has no event state: read it as nothing told.
+function tellState(record, { id, channel }) {
+  if (channel !== EVENT_CHANNEL) return bandState(record, id);
+  return record.needs[id].event ?? EMPTY_EVENT_STATE;
+}
+
+// The event state of each Need in a record about to change.
+function ensureEventStates(record) {
+  for (const id of NEED_IDS) record.needs[id].event ??= createEventTellState();
+}
+
 
 // Tell operations of this run. Sends go from the most severe Tell to the least
 // severe, and retractions come after them, so a run budget that runs out
@@ -137,9 +176,9 @@ function planTellOperations(record, currentTimeMs, timeZone) {
     healthWarned: isWarningTellId('health', record.needs.health.lastCommunicatedTellId),
     asleep: record.sleepState === 'sleeping',
   });
-  const operations = TELL_SUBJECT_IDS.flatMap((id) => {
-    const planned = chooseTellOperation(id, tellState(record, id), context);
-    return planned === null ? [] : [{ id, ...planned }];
+  const operations = TELL_SUBJECTS.flatMap((subject) => {
+    const planned = chooseTellOperation(subject, record, context);
+    return planned === null ? [] : [{ id: subject.id, channel: subject.channel, ...planned }];
   });
   const sortOps = (list) => list.sort((first, second) => OPERATION_ORDER[first.operation] - OPERATION_ORDER[second.operation] ||
     (first.operation === 'send'
@@ -148,8 +187,9 @@ function planTellOperations(record, currentTimeMs, timeZone) {
 
   // Anti-Tamagotchi cap: keep active L1 Core Tells and admit new L1 Core Tells
   // up to MAX_CONCURRENT_L1_TELLS. If a capped L1 step-down leaves an earlier
-  // L2+ or Event Tell in place, retract/clear it so stale Tells do not linger.
-  const opById = new Map(operations.map((op) => [op.id, op]));
+  // L2+ Tell in place, retract/clear it so stale Tells do not linger. Only band
+  // keys count: Event Tells are not warnings.
+  const opById = new Map(operations.filter((op) => op.channel === BAND_CHANNEL).map((op) => [op.id, op]));
   let activeL1Count = 0;
   for (const id of NEED_IDS) {
     const need = record.needs[id];
@@ -166,15 +206,15 @@ function planTellOperations(record, currentTimeMs, timeZone) {
     }
   }
   const capped = operations.flatMap((op) => {
-    if (op.operation !== 'send' || !isActiveL1CoreTell(op.id, op.choice.tellId)) return [op];
-    const need = tellState(record, op.id);
+    if (op.channel !== BAND_CHANNEL || op.operation !== 'send' || !isActiveL1CoreTell(op.id, op.choice.tellId)) return [op];
+    const need = tellState(record, op);
     if (isActiveL1CoreTell(op.id, need.lastCommunicatedTellId)) return [op];
     if (activeL1Count < MAX_CONCURRENT_L1_TELLS) {
       activeL1Count += 1;
       return [op];
     }
     const stop = stopTellOperation(need, currentTimeMs);
-    return stop === null ? [] : [{ id: op.id, ...stop }];
+    return stop === null ? [] : [{ id: op.id, channel: op.channel, ...stop }];
   });
   return sortOps(capped);
 }
@@ -197,8 +237,9 @@ export function prepareNeedsCommunication(record, now, timeZone) {
   // Persist the possibility of an external effect before the call. A missing
   // receipt must not hide a fact that may have reached the companion.
   const next = cloneNeedsRecord(record);
-  for (const { id, operation, choice } of operations) {
-    const state = tellState(next, id);
+  ensureEventStates(next);
+  for (const { id, channel, operation, choice } of operations) {
+    const state = tellState(next, { id, channel });
     state.communicationPending = true;
     state.tellOutcomeUnknown = true;
     if (operation === 'send') trackPossibleTell(state, currentTimeMs, choice?.ttlHours);
@@ -212,14 +253,16 @@ export async function communicateNeeds(record, { kinId, communication, now, time
   const currentTimeMs = now.getTime();
   const timestamp = now.toISOString();
 
-  for (const { id, operation, choice } of planTellOperations(next, currentTimeMs, timeZone)) {
-    const need = tellState(next, id);
+  ensureEventStates(next);
+  for (const subject of planTellOperations(next, currentTimeMs, timeZone)) {
+    const { operation, choice } = subject;
+    const need = tellState(next, subject);
     if (operation === 'clear') {
       clearTell(need);
       continue;
     }
 
-    const tellKey = `needs.${id}`;
+    const tellKey = resolveTellKey(subject);
     let result;
     try {
       result = operation === 'send'

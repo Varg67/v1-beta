@@ -5,7 +5,7 @@ import {
   resolveNeedBand, CONFIRMED_SLEEP_STATES, SUBSTANCE_IDS,
 } from './needsDefinitions.js';
 import { createJournal, isNeedsJournal } from './needsJournal.js';
-import { isTellId } from './needsTells.js';
+import { isEventTellId, isTellId } from './needsTells.js';
 import {
   DESIRE_TRAIT_IDS, getPendingInterviewTraits, INTERVIEW_MAX_TRAIT_ASKS, INTERVIEW_TRAIT_IDS, isDesireEnabled,
   isTraitProfile, resolveNeedsTraits, UNKNOWN_TRAIT,
@@ -91,6 +91,18 @@ export function getSubjectState(record, subjectId) {
   return isSubstanceSubject(subjectId) ? record.substances[subjectId] : record.needs[subjectId];
 }
 
+// The Tell state of a Need's event key, `needs.<needId>.event`: an Event Tell
+// told beside the band warning. Records saved before it have none.
+export function createEventTellState() {
+  return {
+    lastCommunicatedTellId: null,
+    lastCommunicatedAt: null,
+    tellExpiresAt: null,
+    communicationPending: false,
+    tellOutcomeUnknown: false,
+  };
+}
+
 export function createNeedsRecord() {
   return {
     version: NEEDS_SCHEMA_VERSION,
@@ -140,6 +152,7 @@ export function initializeNeeds(traitProfile, updatedAt) {
       communicationPending: false,
       tellOutcomeUnknown: false,
       assessedThroughAt: null,
+      event: createEventTellState(),
     }];
   }));
 }
@@ -165,6 +178,17 @@ function isCommunicatedTell(needId, state, version) {
     (state.lastCommunicatedTellId === null || isTellId(needId, state.lastCommunicatedTellId));
 }
 
+const EVENT_STATE_KEYS = Object.freeze(Object.keys(createEventTellState()));
+
+function isEventTellState(needId, state) {
+  if (state === undefined) return true;
+  return isRecord(state) && Object.keys(state).length === EVENT_STATE_KEYS.length &&
+    EVENT_STATE_KEYS.every((key) => Object.hasOwn(state, key)) &&
+    (state.lastCommunicatedTellId === null || isEventTellId(needId, state.lastCommunicatedTellId)) &&
+    isNullableTimestamp(state.lastCommunicatedAt) && isNullableTimestamp(state.tellExpiresAt) &&
+    typeof state.communicationPending === 'boolean' && typeof state.tellOutcomeUnknown === 'boolean';
+}
+
 function validateNeedState(needId, state, version) {
   return isRecord(state) && state.needId === needId &&
     (version === UPGRADABLE_SCHEMA_VERSION ? state.assessedThroughAt === undefined : isNullableTimestamp(state.assessedThroughAt)) &&
@@ -175,7 +199,8 @@ function validateNeedState(needId, state, version) {
     Array.isArray(state.lastDeltas) && state.lastDeltas.length <= 2 && state.lastDeltas.every(isDeltaRecord) &&
     isCommunicatedTell(needId, state, version) &&
     isNullableTimestamp(state.lastCommunicatedAt) && isNullableTimestamp(state.tellExpiresAt) &&
-    typeof state.communicationPending === 'boolean' && typeof state.tellOutcomeUnknown === 'boolean';
+    typeof state.communicationPending === 'boolean' && typeof state.tellOutcomeUnknown === 'boolean' &&
+    isEventTellState(needId, state.event);
 }
 
 const SUBSTANCE_LEVELS = Object.freeze({ alcohol: ALCOHOL_LEVELS, cannabis: CANNABIS_LEVELS, tobacco: TOBACCO_LEVELS });

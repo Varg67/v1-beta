@@ -7,9 +7,10 @@ import { levelIndexOf, resolveLevelEndMs, resolveSubstanceLevels } from './balan
 import { isNeedBand, NEED_TELL_TTL_HOURS, resolveBandSeverity } from './needsDefinitions.js';
 import { resolveWarningLevel, WARNING_IDS } from './needsWarnings.js';
 
-// Need Status Tells (balance 0.8): each Need has one Tell key, `needs.<needId>`,
-// and the key carries the Tell Candidate chosen for it: a warning of its bands,
-// or an Event Tell, a message of fixed duration started by an event (stage 2).
+// Need Status Tells (balance 0.8): each Need has two Tell keys. `needs.<needId>`
+// carries the warning of its bands (at most one per Need), and
+// `needs.<needId>.event` carries its Event Tell, a message of fixed duration
+// started by an event (stage 2), so both can be in place at once.
 // With the Substance Module on, each substance has its own key too,
 // `needs.<substanceId>` (P15, stage 3).
 // Texts state a condition without numbers or instructions, and Social never
@@ -134,9 +135,6 @@ function resolveSubstanceSleepyUntilAt({ conditions, currentTimeMs, traits, asle
   return ends.length ? new Date(Math.max(...ends.map(Date.parse))).toISOString() : null;
 }
 const EVENT_TELL_SEVERITY = 1;
-// Needs whose Event Tells come before their warnings: the bladder that wakes a
-// sleeper, and the relief right after it happened.
-const EVENTS_FIRST = Object.freeze(['bladder', 'desire']);
 
 // Health's course (stage 2): "starting to feel better" takes the place of the
 // band's text from the end of the recovery wait, while Health stays in that
@@ -183,6 +181,12 @@ export function isToldAsleep(needId, tellId) {
 export function isWarningTellId(needId, tellId) {
   if (isSubstance(needId)) return needId === 'tobacco' && TOBACCO_LEVELS.includes(tellId);
   return WARNING_IDS[needId].includes(tellId) || (needId === 'health' && IMPROVING_IDS.includes(tellId));
+}
+
+// Whether `tellId` is an Event Tell of the Need, as its event key carries it.
+export function isEventTellId(needId, tellId) {
+  return !isSubstance(needId) && Object.hasOwn(EVENT_TELLS, needId) && typeof tellId === 'string' &&
+    Object.hasOwn(EVENT_TELLS[needId], tellId);
 }
 
 // Whether `tellId` names a Tell Candidate of the Need or substance, as a record stores it.
@@ -331,10 +335,11 @@ function resolveHealthChoice(warning, value, context) {
   return describeTell('health', improving ? `${IMPROVING_PREFIX}${warning}` : warning, context);
 }
 
-// The Tell Candidate of a Need at `value`, or null when nothing is told.
-// `context` holds the resolved traits, the local hour and the Warning Shifts
-// (see resolveWarningLevel), the Body Conditions, the current time and the
-// Need's record state (`need`).
+// The band Tell of a Need at `value` (its warning, or Health's course), or of
+// a substance, or null when nothing is told. `context` holds the resolved
+// traits, the local hour and the Warning Shifts (see resolveWarningLevel), the
+// Body Conditions, the current time and the Need's record state (`need`).
+// A Need's Event Tells go on their own key (resolveEventChoice).
 export function resolveTellChoice(needId, value, context) {
   if (isSubstance(needId)) return resolveSubstanceChoice(needId, context);
   const warning = resolveWarningLevel(needId, value, context.traits, {
@@ -342,8 +347,12 @@ export function resolveTellChoice(needId, value, context) {
     activeTellId: context.activeTellId ?? context.need?.lastCommunicatedTellId ?? null,
   });
   if (needId === 'health') return resolveHealthChoice(warning, value, context);
-  const events = activeEventTells(needId, context);
-  if (EVENTS_FIRST.includes(needId) && events.length) return events[0];
-  if (warning !== null) return describeWarning(needId, warning, context.traits);
-  return events[0] ?? null;
+  return warning === null ? null : describeWarning(needId, warning, context.traits);
+}
+
+// The Event Tell of a Need running now, first in priority order, or null. It
+// is told on `needs.<needId>.event`, beside the band warning.
+export function resolveEventChoice(needId, context) {
+  if (isSubstance(needId)) return null;
+  return activeEventTells(needId, context)[0] ?? null;
 }
