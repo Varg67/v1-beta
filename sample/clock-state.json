@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "executionState": "paused",
+  "timezone": "America/New_York",
+  "lastRunAt": "2026-12-07T14:01:12.000Z",
+  "lastCompletedCycleStartedAt": "2026-12-07T14:00:00.000Z",
+  "runningSinceAt": null,
+  "nextTickAt": null,
+  "missedTickCount": 0,
+  "lastTickDelayMs": 72000
+}

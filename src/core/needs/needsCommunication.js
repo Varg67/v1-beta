@@ -1,0 +1,257 @@
+import {
+  HOUR_MS, NEED_IDS, NEED_TELL_RENEWAL_HOURS, NEED_TELL_TTL_HOURS, NEEDS_MAX_CATCH_UP_HOURS, NEEDS_SLEEP_HOLD_MAX_HOURS,
+  SUBSTANCE_IDS,
+} from './needsDefinitions.js';
+import { resolveLocalHour } from './needsLocalTime.js';
+import {
+  cloneNeedsRecord, isBudgetExhausted, isSubstanceModuleOn, parseTimestamp, recordDiagnostic,
+} from './needsState.js';
+import {
+  describeTell, isToldAsleep, isWarningTellId, isWorseTell, resolveTellChoice, resolveTellSeverity,
+} from './needsTells.js';
+import { isNeedEnabled, resolveNeedsTraits } from './needsTraits.js';
+import { resolveWarningShifts, WARNING_IDS } from './needsWarnings.js';
+
+export const MAX_CONCURRENT_L1_TELLS = 3;
+const WARNING_POLICY_FIRST = Object.freeze(Object.fromEntries(NEED_IDS.map((id) => [id, WARNING_IDS[id][0]])));
+
+// The Run can submit before it ends, so allow the whole Run in addition to
+// the fact's TTL when a receipt cannot confirm the actual timing.
+const TELL_UNCERTAINTY_MARGIN_MS = 60_000;
+
+function trackPossibleTell(need, currentTimeMs, ttlHours = NEED_TELL_TTL_HOURS) {
+  const upperEstimateMs = currentTimeMs + ttlHours * HOUR_MS + TELL_UNCERTAINTY_MARGIN_MS;
+  const priorExpiryMs = parseTimestamp(need.tellExpiresAt);
+  if (!(priorExpiryMs >= upperEstimateMs)) need.tellExpiresAt = new Date(upperEstimateMs).toISOString();
+}
+
+// While assessments are unconfirmed, a worsening Need comes only from Temporal
+// Deltas: the companion may have eaten or slept in that time. Hold the Tell
+// already communicated until an assessment confirms it, or the limit passes.
+function isWorseningHeld(record, currentTimeMs) {
+  const pendingSinceMs = parseTimestamp(record.assessmentPendingSinceAt);
+  return currentTimeMs - pendingSinceMs < NEEDS_MAX_CATCH_UP_HOURS * HOUR_MS;
+}
+
+// While the companion is confirmed asleep, a warning that would not wake a
+// person does not start or worsen (isToldAsleep); it goes out once awake.
+// Renewals of what was told and improvements go on.
+function isAsleepHeld(record, currentTimeMs) {
+  const sleepingSinceMs = parseTimestamp(record.sleepStateChangedAt);
+  return record.sleepState === 'sleeping' && currentTimeMs - sleepingSinceMs < NEEDS_SLEEP_HOLD_MAX_HOURS * HOUR_MS;
+}
+
+// The Tell Candidate to communicate now: the one the Need is told with (null
+// when nothing is told), or the one already told while a worsening is held.
+function resolveTargetTell(id, need, context) {
+  const needContext = { ...context, need };
+  const told = isTold(id, context) ? resolveTellChoice(id, need.currentValue, needContext) : null;
+  const tellId = told?.tellId ?? null;
+  if (context.asleep && isSubstanceId(id) && tellId !== null && tellId !== need.lastCommunicatedTellId) {
+    return { choice: null, held: true };
+  }
+  const holding = context.holdWorsening || (context.asleep && !isToldAsleep(id, tellId));
+  const held = holding && isWorseTell(id, tellId, need.lastCommunicatedTellId);
+  if (!held) return { choice: told, held };
+  const last = need.lastCommunicatedTellId;
+  return { choice: last === null ? null : describeTell(id, last, needContext), held };
+}
+
+function stopTellOperation(need, currentTimeMs) {
+  const expiresAtMs = parseTimestamp(need.tellExpiresAt);
+  const mayStillBeActive = expiresAtMs > currentTimeMs || !Number.isFinite(expiresAtMs);
+  if ((need.tellOutcomeUnknown || need.lastCommunicatedTellId !== null) && mayStillBeActive) {
+    return { operation: 'retract', choice: null };
+  }
+  if (need.lastCommunicatedTellId !== null || need.communicationPending || need.tellOutcomeUnknown) {
+    return { operation: 'clear', choice: null };
+  }
+  return null;
+}
+
+function chooseTellOperation(id, need, context) {
+  const { choice, held } = resolveTargetTell(id, need, context);
+  // Nothing was communicated yet, or the Event Tell held in place has ended:
+  // wait for a confirmed assessment, or for waking.
+  if (held && choice === null) return null;
+  const expiresAtMs = parseTimestamp(need.tellExpiresAt);
+  if (choice !== null) {
+    const changed = need.lastCommunicatedTellId !== choice.tellId;
+    // A warning told once per change (Desire's elevated) is never renewed.
+    const renew = choice.renewed && !(expiresAtMs > context.currentTimeMs + NEED_TELL_RENEWAL_HOURS * HOUR_MS);
+    // An Event Tell is sent again only when a new event extends its end past the
+    // Tell in place: replaying the journal never repeats it.
+    const extended = choice.untilAt !== undefined && !(expiresAtMs >= parseTimestamp(choice.untilAt));
+    return changed || renew || extended || need.communicationPending ? { operation: 'send', choice } : null;
+  }
+  return stopTellOperation(need, context.currentTimeMs);
+}
+
+const OPERATION_ORDER = Object.freeze({ clear: 0, send: 1, retract: 2 });
+// Each Tell key: one per Need, and one per substance of the Substance Module (P15).
+const TELL_SUBJECT_IDS = Object.freeze([...NEED_IDS, ...SUBSTANCE_IDS]);
+
+function isSubstanceId(id) {
+  return SUBSTANCE_IDS.includes(id);
+}
+
+function isActiveL1CoreTell(id, tellId) {
+  return !isSubstanceId(id) && tellId !== null &&
+    (WARNING_POLICY_FIRST[id] === tellId || (id === 'health' && tellId === `improving_${WARNING_POLICY_FIRST.health}`));
+}
+
+// Whether anything is told for `id`: a Need in use, or a substance with the
+// module on. A substance's Tell is retracted once the module is off (P30).
+function isTold(id, context) {
+  return isSubstanceId(id) ? context.substancesOn : isNeedEnabled(id, context.traitProfile);
+}
+
+function tellState(record, id) {
+  return isSubstanceId(id) ? record.substances[id] : record.needs[id];
+}
+
+// Tell operations of this run. Sends go from the most severe Tell to the least
+// severe, and retractions come after them, so a run budget that runs out
+// leaves the least severe for the next run. Equal ranks keep the Need order.
+// `timeZone` is the run's: it places the chronotype windows.
+function planTellOperations(record, currentTimeMs, timeZone) {
+  const values = Object.fromEntries(NEED_IDS.map((id) => [id, record.needs[id].currentValue]));
+  const windowEndMs = parseTimestamp(record.lastWindowEndAt);
+  const eventReferenceMs = Number.isFinite(windowEndMs) && windowEndMs <= currentTimeMs &&
+    currentTimeMs - windowEndMs < HOUR_MS
+    ? windowEndMs
+    : currentTimeMs;
+  const context = {
+    currentTimeMs,
+    eventReferenceMs,
+    holdWorsening: isWorseningHeld(record, currentTimeMs),
+    asleep: isAsleepHeld(record, currentTimeMs),
+    traitProfile: record.traitProfile,
+    traits: resolveNeedsTraits(record.traitProfile),
+    localHour: resolveLocalHour(currentTimeMs, timeZone),
+    conditions: record.conditions,
+    substancesOn: isSubstanceModuleOn(record) && record.conditions.substancesOn,
+  };
+  context.shifts = resolveWarningShifts({
+    values, conditions: record.conditions, currentTimeMs, traits: context.traits,
+    healthWarned: isWarningTellId('health', record.needs.health.lastCommunicatedTellId),
+    asleep: record.sleepState === 'sleeping',
+  });
+  const operations = TELL_SUBJECT_IDS.flatMap((id) => {
+    const planned = chooseTellOperation(id, tellState(record, id), context);
+    return planned === null ? [] : [{ id, ...planned }];
+  });
+  const sortOps = (list) => list.sort((first, second) => OPERATION_ORDER[first.operation] - OPERATION_ORDER[second.operation] ||
+    (first.operation === 'send'
+      ? resolveTellSeverity(second.id, second.choice.tellId) - resolveTellSeverity(first.id, first.choice.tellId) : 0));
+  sortOps(operations);
+
+  // Anti-Tamagotchi cap: keep active L1 Core Tells and admit new L1 Core Tells
+  // up to MAX_CONCURRENT_L1_TELLS. If a capped L1 step-down leaves an earlier
+  // L2+ or Event Tell in place, retract/clear it so stale Tells do not linger.
+  const opById = new Map(operations.map((op) => [op.id, op]));
+  let activeL1Count = 0;
+  for (const id of NEED_IDS) {
+    const need = record.needs[id];
+    const last = need.lastCommunicatedTellId;
+    if (!isActiveL1CoreTell(id, last)) continue;
+    if (id === 'desire' && last === 'elevated' &&
+        Number.isFinite(parseTimestamp(need.tellExpiresAt)) &&
+        parseTimestamp(need.tellExpiresAt) <= currentTimeMs) {
+      continue;
+    }
+    const op = opById.get(id);
+    if (!op || (op.operation === 'send' && isActiveL1CoreTell(id, op.choice.tellId))) {
+      activeL1Count += 1;
+    }
+  }
+  const capped = operations.flatMap((op) => {
+    if (op.operation !== 'send' || !isActiveL1CoreTell(op.id, op.choice.tellId)) return [op];
+    const need = tellState(record, op.id);
+    if (isActiveL1CoreTell(op.id, need.lastCommunicatedTellId)) return [op];
+    if (activeL1Count < MAX_CONCURRENT_L1_TELLS) {
+      activeL1Count += 1;
+      return [op];
+    }
+    const stop = stopTellOperation(need, currentTimeMs);
+    return stop === null ? [] : [{ id: op.id, ...stop }];
+  });
+  return sortOps(capped);
+}
+
+function clearTell(need) {
+  need.lastCommunicatedTellId = null;
+  need.lastCommunicatedAt = null;
+  need.tellExpiresAt = null;
+  need.communicationPending = false;
+  need.tellOutcomeUnknown = false;
+}
+
+export function prepareNeedsCommunication(record, now, timeZone) {
+  if (record.simulationPhase !== 'simulating') return record;
+  const currentTimeMs = now.getTime();
+  const operations = planTellOperations(record, currentTimeMs, timeZone)
+    .filter(({ operation }) => operation === 'send' || operation === 'retract');
+  if (!operations.length) return record;
+
+  // Persist the possibility of an external effect before the call. A missing
+  // receipt must not hide a fact that may have reached the companion.
+  const next = cloneNeedsRecord(record);
+  for (const { id, operation, choice } of operations) {
+    const state = tellState(next, id);
+    state.communicationPending = true;
+    state.tellOutcomeUnknown = true;
+    if (operation === 'send') trackPossibleTell(state, currentTimeMs, choice?.ttlHours);
+  }
+  return next;
+}
+
+export async function communicateNeeds(record, { kinId, communication, now, timeZone }) {
+  const next = cloneNeedsRecord(record);
+  if (next.simulationPhase !== 'simulating') return next;
+  const currentTimeMs = now.getTime();
+  const timestamp = now.toISOString();
+
+  for (const { id, operation, choice } of planTellOperations(next, currentTimeMs, timeZone)) {
+    const need = tellState(next, id);
+    if (operation === 'clear') {
+      clearTell(need);
+      continue;
+    }
+
+    const tellKey = `needs.${id}`;
+    let result;
+    try {
+      result = operation === 'send'
+        ? await communication.sendTell({
+          kinId, tellKey, tellText: choice.text, ttlHours: choice.ttlHours,
+        })
+        : await communication.retractTell({ kinId, tellKey });
+    } catch {
+      result = { status: 'unknown', error: { code: 'COMMUNICATION_FAILED' } };
+    }
+    if (result?.status === 'completed') next.diagnostics.tellCount += 1;
+    if (result?.status === 'completed' || (operation === 'send' && result?.status === 'skipped' && !result.error)) {
+      if (operation === 'retract') clearTell(need);
+      else {
+        need.lastCommunicatedTellId = choice.tellId;
+        need.lastCommunicatedAt = Number.isFinite(parseTimestamp(result.sentAt)) ? result.sentAt : timestamp;
+        need.tellExpiresAt = Number.isFinite(parseTimestamp(result.expiresAt))
+          ? result.expiresAt
+          : new Date(currentTimeMs + choice.ttlHours * HOUR_MS).toISOString();
+        need.communicationPending = false;
+        need.tellOutcomeUnknown = false;
+      }
+      continue;
+    }
+
+    need.communicationPending = true;
+    if (result?.status === 'unknown') {
+      need.tellOutcomeUnknown = true;
+      if (operation === 'send') trackPossibleTell(need, currentTimeMs, choice?.ttlHours);
+    }
+    recordDiagnostic(next, 'tell', timestamp, result?.error?.code, 'COMMUNICATION_FAILED');
+    if (isBudgetExhausted(result)) break;
+  }
+  return next;
+}

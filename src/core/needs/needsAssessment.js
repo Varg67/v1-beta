@@ -1,0 +1,364 @@
+import { isConditionActive } from './balance/balanceConditions.js';
+import { hasCannabis, resolveSubstanceLevels } from './balance/balanceSubstances.js';
+import {
+  ASSESSED_SUBSTANCE_IDS, HOUR_MS, isSubstanceSubject, NEED_IDS, NEEDS_MAX_CLOSED_EVENTS, NEEDS_MAX_CLOSED_TOTAL_ITEMS,
+  NEEDS_MAX_RECOVERY_EVENTS, NEEDS_MIN_CLOSED_EVENTS, NEEDS_RECOVERY_HOURS_PER_EVENT, RECONCILIATION_ASLEEP_CYCLE_COUNT,
+  RECONCILIATION_CYCLE_COUNT, resolveClosedItems, SLEEP_TRANSITIONS,
+} from './needsDefinitions.js';
+import { resolveLocalTime } from './needsLocalTime.js';
+import { buildClosedPrompt, buildPolarPrompt } from './needsPrompts.js';
+import { askNeeds, isRecord, parseTimestamp, recordDiagnostic } from './needsState.js';
+import { isAlcoholAsked, isSubstanceInUse } from './needsSubstances.js';
+import { isWarningTellId } from './needsTells.js';
+import { isNeedEnabled } from './needsTraits.js';
+import { resolveWarningLevel } from './needsWarnings.js';
+
+// Energy is assessed every cycle while the companion sleeps or below this value.
+const ENERGY_ASSESSED_BELOW = 60;
+
+// Assessment Subjects in use: the Needs in use (Desire only for a confirmed
+// adult) and, with the Substance Module on, the substances the companion uses.
+export function getAssessmentSubjectIds(record) {
+  return [...NEED_IDS.filter((id) => isNeedEnabled(id, record.traitProfile)),
+    ...ASSESSED_SUBSTANCE_IDS.filter((id) => isSubstanceInUse(record, id))];
+}
+
+// Whether a substance has an effect or a Tell in place: it is then asked about every cycle.
+function isSubstanceActive(record, substanceId, conditions, timeMs, traits) {
+  if (record.substances[substanceId].lastCommunicatedTellId !== null) return true;
+  if (substanceId === 'cannabis') return hasCannabis(conditions, timeMs) || isConditionActive(conditions.cannabisAfterUntilAt, timeMs);
+  return resolveSubstanceLevels(conditions, timeMs, traits, { asleep: record.sleepState === 'sleeping' }).tobacco !== null ||
+    isConditionActive(conditions.dizzyUntilAt, timeMs);
+}
+
+// Subjects asked about in this cycle. Reconciliation, a window longer than one
+// cycle (recovered hours) and a pending assessment all leave every subject
+// unconfirmed for some period, so they ask about every subject in use.
+// `warningContext` holds the local hour and the Warning Shifts the warnings are
+// decided with (resolveWarningLevel); the Body Conditions of the last cycle
+// (`conditions`) tell whether a substance is active.
+export function selectAssessmentNeeds(record, provisionalValues, traits, window, warningContext = {}) {
+  const enabledIds = getAssessmentSubjectIds(record);
+  const reconCount = record.sleepState === 'sleeping' ? RECONCILIATION_ASLEEP_CYCLE_COUNT : RECONCILIATION_CYCLE_COUNT;
+  if ((record.processedCycleCount + 1) % reconCount === 0 ||
+      window.windowEndMs - window.windowStartMs > HOUR_MS || isAssessmentPending(record)) return enabledIds;
+  const conditions = warningContext.conditions ?? record.conditions;
+  return enabledIds.filter((id) => {
+    // A substance with an effect or a Tell in place at any moment of the window
+    // is asked every cycle. Without new events the amounts only fall and the
+    // craving only grows, so the window's start and end cover it.
+    // Alcohol, for a companion who drinks, is asked every cycle (P46): a drink is
+    // known in the cycle after it, and each period holds one hour.
+    // Cannabis is asked every awake cycle so daytime use is caught promptly.
+    if (id === 'alcohol') return true;
+    if (id === 'cannabis' && record.sleepState !== 'sleeping') return true;
+    if (isSubstanceSubject(id)) {
+      return [window.windowStartMs, window.windowEndMs].some((timeMs) => isSubstanceActive(record, id, conditions, timeMs, traits));
+    }
+    const need = record.needs[id];
+    // A Need with a warning in place is consulted every cycle: the warning
+    // itself prompts the companion to act, and that action must be seen. An
+    // Event Tell (a message of fixed duration) does not (P19). Unrenewed
+    // `desire.elevated` stops forcing hourly polling once its Tell expires.
+    const desireElevatedExpired = id === 'desire' && need.lastCommunicatedTellId === 'elevated' &&
+      Number.isFinite(parseTimestamp(need.tellExpiresAt)) && parseTimestamp(need.tellExpiresAt) <= window.windowEndMs;
+    if (isWarningTellId(id, need.lastCommunicatedTellId) && !desireElevatedExpired) return true;
+    // Otherwise Desire waits for the reconciliation.
+    if (id === 'desire') return false;
+    const values = [need.currentValue, provisionalValues[id]];
+    // A Need past its Warning Point, or in a band always told.
+    if (values.some((value) => resolveWarningLevel(id, value, traits, warningContext) !== null)) return true;
+    if (id === 'energy') return record.sleepState === 'sleeping' || values.some((value) => value < ENERGY_ASSESSED_BELOW);
+    if (id === 'health') return values.some((value) => value < 100);
+    return false;
+  });
+}
+
+export function isAssessmentPending(record) {
+  return Number.isFinite(parseTimestamp(record.assessmentPendingSinceAt));
+}
+
+// Keeps the oldest unconfirmed period: the next assessment covers it, and the
+// engine projects the Needs from the journal at its start.
+function markAssessmentPending(record, pendingFromAt) {
+  if (!isAssessmentPending(record)) record.assessmentPendingSinceAt = pendingFromAt;
+}
+
+function clearAssessmentPending(record) {
+  record.assessmentPendingSinceAt = null;
+}
+
+const CLOSED_CAP_TRIM_PRIORITY = Object.freeze(['desire', 'hygiene', 'hydration', 'tobacco', 'alcohol', 'bladder']);
+
+// Items each Need of a Closed Assessment may list: one per
+// NEEDS_RECOVERY_HOURS_PER_EVENT hours of its period, up to the maximum per
+// Need, and an equal share of the total, bounded by NEEDS_MAX_CLOSED_TOTAL_ITEMS
+// so the answer fits the Ask's response size. Minimums trim in reverse priority
+// when needed so worst-case 11-subject assessments stay within the hard cap.
+export function resolveClosedLimits(needIds, periods) {
+  const minimums = Object.fromEntries(needIds.map((id) => [id, NEEDS_MIN_CLOSED_EVENTS[id] ?? 1]));
+  let sumMin = needIds.reduce((sum, id) => sum + minimums[id], 0);
+  for (const id of CLOSED_CAP_TRIM_PRIORITY) {
+    while (sumMin > NEEDS_MAX_CLOSED_TOTAL_ITEMS && (minimums[id] ?? 0) > 1) {
+      minimums[id] -= 1;
+      sumMin -= 1;
+    }
+  }
+  const total = Math.min(NEEDS_MAX_CLOSED_TOTAL_ITEMS, Math.max(NEEDS_MAX_CLOSED_EVENTS, sumMin));
+  const share = Math.floor(total / Math.max(1, needIds.length));
+  const perEventMs = NEEDS_RECOVERY_HOURS_PER_EVENT * HOUR_MS;
+  return Object.fromEntries(needIds.map((id) => {
+    const byPeriod = Math.ceil((periods[id].endMs - periods[id].startMs) / perEventMs);
+    return [id, Math.max(minimums[id], Math.min(NEEDS_MAX_RECOVERY_EVENTS, byPeriod, share))];
+  }));
+}
+
+function normalizeText(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : value;
+}
+
+// Keys and answers are read regardless of case and surrounding spaces ("Yes",
+// " no "); an exact key takes precedence over a variant. Anything else, a
+// copied placeholder included, counts as "unknown".
+function parsePolarResponses(needIds, response) {
+  const answers = new Map();
+  if (isRecord(response)) {
+    for (const [key, value] of Object.entries(response)) {
+      const needId = normalizeText(key);
+      if (!answers.has(needId) || key === needId) answers.set(needId, normalizeText(value));
+    }
+  }
+  return Object.fromEntries(needIds.map((id) => {
+    const value = answers.get(id);
+    return [id, value === 'yes' || value === 'no' ? value : 'unknown'];
+  }));
+}
+
+// A field of an item, by its exact key or by a variant in case or spaces.
+function readField(item, field) {
+  if (Object.hasOwn(item, field)) return item[field];
+  const key = Object.keys(item).find((candidate) => candidate.trim().toLowerCase() === field.toLowerCase());
+  return key === undefined ? undefined : item[key];
+}
+
+// One of `options`, exactly, after trimming and lowering the case. A numeric
+// option may come as text, such as "250". Null for anything else: a synonym,
+// a description or a copied placeholder.
+function readOption(value, options) {
+  const text = normalizeText(value);
+  if (options.includes(text)) return text;
+  if (typeof text === 'string' && /^\d+$/u.test(text) && options.includes(Number(text))) return Number(text);
+  return null;
+}
+
+// The kind of a listed item: the one named in `type`, or for an item without
+// `type` the single kind whose fields it has (P7). Null when `type` names no
+// kind, when no kind or several kinds fit, or when the item has a field of
+// another kind: fields of two kinds discard the item.
+function resolveItemKind(rule, item) {
+  const names = Object.keys(rule.kinds);
+  if (!rule.typed) return names[0];
+  const has = (field) => readField(item, field) !== undefined;
+  // T2's Desire item named its sign in `direction`: read as a kind of today it could invert the change.
+  if (rule.retiredFields.some(has)) return null;
+  const othersHave = (name) => names.some((other) => other !== name &&
+    Object.keys(rule.kinds[other].fields).some((field) => !Object.hasOwn(rule.kinds[name].fields, field) && has(field)));
+  const typeValue = readField(item, 'type');
+  const typeName = typeValue === undefined ? undefined : readOption(typeValue, names);
+  if (typeName === null) return null;
+  let aliasName;
+  if (rule.typeAliasField !== null) {
+    const aliasValue = readField(item, rule.typeAliasField);
+    if (aliasValue !== undefined) {
+      aliasName = readOption(aliasValue, names);
+      if (aliasName === null) return null;
+    }
+  }
+  if (typeName !== undefined && aliasName !== undefined && typeName !== aliasName) return null;
+  const explicitName = typeName ?? aliasName;
+  const name = explicitName !== undefined
+    ? explicitName
+    : names.filter((candidate) => Object.keys(rule.kinds[candidate].fields).every(has) && !othersHave(candidate))
+      .reduce((found, candidate, index, matches) => (matches.length === 1 ? candidate : found), null);
+  return name === null || othersHave(name) ? null : name;
+}
+
+// One listed item, validated against its kind's fields and the Need's period,
+// as the balance event it becomes. The app adds the activity, the status and
+// the instant of the local time `at`. Other keys are ignored. Null when the
+// kind is unclear, a field is missing or invalid, or the time is outside the period.
+function readClosedItem(needId, item, period, timeZone, items = resolveClosedItems()) {
+  if (!isRecord(item)) return null;
+  const rule = items[needId];
+  const kindName = resolveItemKind(rule, item);
+  if (kindName === null) return null;
+  const kind = rule.kinds[kindName];
+  const values = {};
+  for (const [field, options] of Object.entries(kind.fields)) {
+    const value = readOption(readField(item, field), options);
+    if (value === null) return null;
+    values[field] = value;
+  }
+  const occurredAtMs = resolveLocalTime(readField(item, 'at'), period.startMs, period.endMs, timeZone);
+  if (occurredAtMs === null) return null;
+  const occurredAt = new Date(occurredAtMs).toISOString();
+  const activity = rule.activity ?? values.transition;
+  const fixedValues = kind.fixedFields
+    ? Object.values(kind.fixedFields).filter((value) => !(rule.typed && value === kindName))
+    : [];
+  const categories = rule.activity === null ? [] : [...(rule.typed ? [kindName] : []), ...Object.values(values), ...fixedValues];
+  return {
+    occurredAtMs,
+    sourceEventId: JSON.stringify([needId, activity, occurredAt, ...categories]),
+    balanceEvent: {
+      type: kind.type, occurredAt, status: 'completed',
+      ...(kind.type === 'sleep_state'
+        ? { sleepState: SLEEP_TRANSITIONS[values.transition] }
+        : {
+          ...(kind.fixedFields ?? {}),
+          ...Object.fromEntries(kind.balanceFields.map((field) => [field, values[field]])),
+        }),
+    },
+  };
+}
+
+function toItemList(reported) {
+  return Array.isArray(reported) ? reported : (reported === undefined ? [] : [reported]);
+}
+
+// The valid items listed for one Need, oldest first, at most `maxEvents`: the
+// oldest valid ones are kept. A single object counts as a one-item list.
+// Invalid, repeated or excess items are discarded, and so is evidence already
+// consumed by an earlier cycle.
+function readNeedEvents(needId, reported, period, maxEvents, lastEventId, timeZone, closedItems) {
+  const items = toItemList(reported);
+  let invalid = items.length === 0 || items.length > maxEvents;
+  const valid = [];
+  for (const item of items) {
+    const read = readClosedItem(needId, item, period, timeZone, closedItems);
+    if (!read || valid.some((other) => other.sourceEventId === read.sourceEventId)) invalid = true;
+    else valid.push(read);
+  }
+  valid.sort((first, second) => first.occurredAtMs - second.occurredAtMs);
+  const accepted = valid.slice(0, maxEvents).filter(({ sourceEventId }) => sourceEventId !== lastEventId);
+  return { invalid, accepted };
+}
+
+// Sleep over Energy's period from the answer that followed a "yes": an empty
+// list is sleep through the whole period; otherwise the transitions, which set
+// the state from the time each happened. If the first one is waking up, the
+// companion slept from the period start. Anything invalid gives null, and the
+// last confirmed Sleep State holds.
+function readSleepAnswer(reported, period, maxEvents, timeZone) {
+  if (Array.isArray(reported) && reported.length === 0) return { initialState: 'sleeping', transitions: [] };
+  const items = toItemList(reported);
+  if (items.length === 0 || items.length > maxEvents) return null;
+  const transitions = items.map((item) => readClosedItem('energy', item, period, timeZone));
+  if (transitions.includes(null)) return null;
+  transitions.sort((first, second) => first.occurredAtMs - second.occurredAtMs);
+  if (transitions.some((transition, index) => index > 0 && transition.occurredAtMs === transitions[index - 1].occurredAtMs)) {
+    return null;
+  }
+  return {
+    initialState: transitions[0].balanceEvent.sleepState === 'awake' ? 'sleeping' : 'awake',
+    transitions: transitions.map(({ balanceEvent }) => balanceEvent),
+  };
+}
+
+// Asks the Polar Assessment and, for the Needs answered "yes", the Closed
+// Assessment, each Need about its own period (`periods[needId]`, with
+// `startMs` and `endMs`). `context` holds the cycle end the periods are told
+// from (`referenceMs`), the Clock's time zone, the prompt situation and where a
+// new unconfirmed period starts (`pendingFromAt`). Returns whether the
+// assessment is confirmed, the Needs whose periods it confirms, the events in
+// balance form, the Sleep State answer (null keeps the last state) and whether
+// Health may recover.
+export async function assessNeeds(record, options, needIds, periods, context) {
+  const outcome = { confirmed: !isAssessmentPending(record), confirmedIds: [], events: [], sleep: null, healthNo: false };
+  if (needIds.length === 0) return outcome;
+  const { referenceMs, timeZone, situation, pendingFromAt } = context;
+  const timestamp = options.now.toISOString();
+  // A companion who drinks reports alcohol under `alcohol`; Hydration asks about the rest (P49).
+  const alcoholAsked = isAlcoholAsked(record);
+  const energyAsleep = record.sleepState === 'sleeping';
+  const polarPrompt = buildPolarPrompt(needIds, periods, { referenceMs, timeZone, situation, alcoholAsked, energyAsleep });
+  const polarResult = await askNeeds(record, options, polarPrompt);
+  const polarCompleted = polarResult?.status === 'completed';
+  const polarResponses = parsePolarResponses(needIds, polarCompleted ? polarResult.askResponse : null);
+  const positiveIds = needIds.filter((id) => polarResponses[id] === 'yes');
+  const knownIds = needIds.filter((id) => polarResponses[id] !== 'unknown');
+  // Only a Polar Assessment answered with at least one "yes" or "no" confirms the
+  // period and counts as an assessment. An answer without one (all "unknown",
+  // empty or unreadable) carries no information, like a platform failure.
+  const confirmed = polarCompleted && knownIds.length > 0;
+  outcome.confirmed = confirmed;
+  if (!confirmed) markAssessmentPending(record, pendingFromAt);
+  if (polarResult?.status === 'skipped') return outcome;
+  if (confirmed) {
+    record.assessedCycleCount += 1;
+    record.lastAssessmentAt = timestamp;
+  }
+
+  const assessment = {
+    cycleId: options.cycleId,
+    windowStartAt: new Date(Math.min(...needIds.map((id) => periods[id].startMs))).toISOString(),
+    windowEndAt: new Date(Math.max(...needIds.map((id) => periods[id].endMs))).toISOString(),
+    polarResponses,
+    status: knownIds.length === 0 ? 'unconfirmed' : (knownIds.length === needIds.length ? 'completed' : 'partial'),
+  };
+  record.lastAssessment = assessment;
+  if (polarCompleted && !confirmed) {
+    recordDiagnostic(record, 'ask', timestamp, 'UNCONFIRMED_POLAR_ASSESSMENT');
+  }
+  // Health recovers only in a period confirmed free of new events that changed it.
+  outcome.healthNo = polarResponses.health === 'no';
+  // A companion who answered no for Energy stayed in the same sleep state for the whole period.
+  if (polarResponses.energy === 'no') outcome.sleep = { initialState: energyAsleep ? 'sleeping' : 'awake', transitions: [] };
+  if (positiveIds.length === 0) {
+    if (confirmed) {
+      clearAssessmentPending(record);
+      outcome.confirmedIds = knownIds;
+    }
+    return outcome;
+  }
+
+  const limits = resolveClosedLimits(positiveIds, periods);
+  // Alcoholic drinks are listed only under `alcohol` (P48).
+  const items = resolveClosedItems({ alcoholAsked });
+  const closedPrompt = buildClosedPrompt(positiveIds, periods, limits, { referenceMs, timeZone, items });
+  const closedResult = await askNeeds(record, options, closedPrompt);
+  if (closedResult?.status !== 'completed') {
+    assessment.status = 'partial';
+    markAssessmentPending(record, pendingFromAt);
+    outcome.confirmed = false;
+    outcome.sleep = null;
+    outcome.healthNo = false;
+    return outcome;
+  }
+  // The platform answered both Asks. An invalid item is the companion's
+  // answer, not a platform failure, so it does not keep the assessment pending.
+  clearAssessmentPending(record);
+  outcome.confirmedIds = knownIds;
+
+  const closedResponse = closedResult.askResponse;
+  const markInvalid = () => {
+    assessment.status = 'partial';
+    recordDiagnostic(record, 'ask', timestamp, 'INVALID_CLOSED_ASSESSMENT');
+  };
+  for (const id of positiveIds) {
+    const reported = isRecord(closedResponse) ? readField(closedResponse, id) : undefined;
+    if (id === 'energy') {
+      outcome.sleep = readSleepAnswer(reported, periods[id], limits[id], timeZone);
+      if (outcome.sleep === null) markInvalid();
+      continue;
+    }
+    const { invalid, accepted } = readNeedEvents(id, reported, periods[id], limits[id],
+      record.lastActivityEventIds[id], timeZone, items);
+    if (invalid) markInvalid();
+    if (accepted.length) {
+      outcome.events.push(...accepted.map(({ sourceEventId, balanceEvent }) => ({ needId: id, sourceEventId, balanceEvent })));
+      record.lastActivityEventIds[id] = accepted.at(-1).sourceEventId;
+    }
+  }
+  return outcome;
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en" data-theme="warm">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KiStates</title>
+  <link rel="stylesheet" href="./clock.css">
+  <link rel="stylesheet" href="./needs.css">
+  <script src="./workshopBridge.js" defer></script>
+  <script src="./needsPanel.js" defer></script>
+  <script src="./clockPanel.js" defer></script>
+</head>
+<body>
+  <main class="clock-panel">
+    <header class="clock-header">
+      <h1>KiStates</h1>
+      <fieldset class="themes">
+        <legend>Theme</legend>
+        <label><input type="radio" name="theme" value="warm" checked><span>Warm</span></label>
+        <label><input type="radio" name="theme" value="sage"><span>Sage</span></label>
+      </fieldset>
+    </header>
+
+    <section class="card clock-display" aria-labelledby="clock-title">
+      <div class="clock-copy">
+        <h2 id="clock-title">Clock System</h2>
+        <p id="date" class="date"></p>
+        <p class="digital"><time id="time"></time><span id="seconds" aria-hidden="true"></span></p>
+        <p id="zone" class="zone"></p>
+      </div>
+      <div class="dial" aria-hidden="true">
+        <div class="dial-face"><span class="dial-mark n12">12</span><span class="dial-mark n3">3</span><span class="dial-mark n6">6</span><span class="dial-mark n9">9</span></div>
+        <div class="hand hour" id="hour-hand"></div>
+        <div class="hand minute" id="minute-hand"></div>
+        <div class="hand second" id="second-hand"></div>
+        <div class="pin"></div>
+      </div>
+    </section>
+
+    <section class="card clock-details" aria-labelledby="cycles-title">
+      <header class="clock-details-header">
+        <div><h2 id="cycles-title">Execution · Cloud</h2><p class="muted">Cycle interval · 60 minutes</p></div>
+        <p id="execution-state" class="execution-state" role="status">Loading</p>
+      </header>
+      <dl class="cycle-details">
+        <div><dt>Last completed cycle</dt><dd id="last-completed-cycle">—</dd></div>
+        <div><dt>Next expected cycle</dt><dd id="next-expected-cycle">—</dd></div>
+      </dl>
+      <p id="clock-diagnostics" class="clock-diagnostics detail muted" hidden></p>
+      <div class="clock-controls" role="group" aria-label="Clock controls">
+        <button type="button" id="primary-command" class="primary" disabled>Start</button>
+        <button type="button" id="stop" disabled>Stop</button>
+        <button type="button" id="refresh">Refresh state</button>
+      </div>
+      <p id="operation" class="detail" role="status" hidden></p>
+      <p id="warning" class="notice" role="alert" hidden></p>
+    </section>
+    <section class="card needs-panel" aria-labelledby="needs-title">
+      <header class="needs-header">
+        <h2 id="needs-title">Needs System</h2>
+        <div class="needs-header-controls">
+          <label class="companion-field" for="needs-companion">
+            <span>Companion</span>
+            <select id="needs-companion" disabled><option value="">Loading…</option></select>
+          </label>
+          <button id="needs-refresh" type="button">Refresh needs</button>
+        </div>
+      </header>
+      <section class="interview-panel" aria-labelledby="interview-title">
+        <div>
+          <h3 id="interview-title">Needs Interview</h3>
+          <p id="needs-progress" class="interview-progress" role="status">Loading companion state…</p>
+        </div>
+        <button id="needs-interview" class="primary" type="button" disabled>Start interview</button>
+      </section>
+      <p id="needs-warning" class="notice" role="alert" hidden></p>
+      <ul id="needs-list" class="needs-list" role="list" aria-label="Companion needs"></ul>
+      <p class="muted needs-updated">Last updated <time id="needs-updated">—</time></p>
+      <section id="substance-panel" class="interview-panel substance-panel" aria-labelledby="substance-title" hidden>
+        <div class="substance-copy">
+          <h3 id="substance-title">Substance module (optional)</h3>
+          <p id="substance-status" class="interview-progress" role="status">Off</p>
+          <p id="substance-notice" class="substance-notice">This optional module simulates alcohol, cannabis and tobacco use by adult companions. It does not encourage or guide real use.</p>
+          <ul id="substance-list" class="substance-list" role="list" aria-label="Companion substances" hidden></ul>
+        </div>
+        <button id="substance-toggle" type="button" aria-describedby="substance-notice" disabled>Turn on</button>
+      </section>
+      <p id="substance-warning" class="notice" role="alert" hidden></p>
+      <details class="needs-diagnostics">
+        <summary>Needs diagnostics</summary>
+        <dl class="needs-diagnostic-grid">
+          <div><dt>Last processing</dt><dd id="needs-processed">—</dd></div>
+          <div><dt>Last assessment</dt><dd id="needs-assessed">—</dd></div>
+          <div><dt>Interview state</dt><dd id="needs-interview-state">—</dd></div>
+          <div><dt>Ask calls</dt><dd id="needs-asks">—</dd></div>
+          <div><dt>Tell operations</dt><dd id="needs-tells">—</dd></div>
+          <div><dt>Last error</dt><dd id="needs-error">—</dd></div>
+        </dl>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

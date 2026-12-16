@@ -1,0 +1,96 @@
+{
+  "kin": 1,
+  "name": "KiStates",
+  "purpose": "Acompanha em tempo real as necessidades fictícias dos Kins após uma entrevista iniciada pelo usuário.",
+  "triggers": [
+    {
+      "on": "schedule",
+      "cron": "0 * * * *",
+      "tz": "user"
+    }
+  ],
+  "run": {
+    "entry": "node run/clockEntry.js",
+    "timeout": "1m"
+  },
+  "screens": [
+    {
+      "slot": "panel",
+      "entry": "screen/index.html",
+      "title": "KiStates"
+    }
+  ],
+  "actions": [
+    {
+      "name": "clock_control",
+      "description": "Controls whether the Clock System processes ticks, at the user’s request.",
+      "by": [
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "start",
+              "resume",
+              "pause",
+              "stop"
+            ]
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "start_needs_interview",
+      "description": "Starts or resumes the Needs Interview for a selected companion at the user’s request.",
+      "by": [
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "kinId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kinId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "set_substance_module",
+      "description": "Turns the optional substance module on or off for a selected companion at the user’s request.",
+      "by": [
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "kinId": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kinId",
+          "enabled"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "grants": [
+    "kin:read",
+    "chat:read:1"
+  ]
+}

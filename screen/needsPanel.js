@@ -1,0 +1,469 @@
+'use strict';
+
+(() => {
+  const { request, readFile } = workshopBridge;
+  const STATE_PATH = 'needs-state.json';
+  const INTERVIEW_ACTION = 'start_needs_interview';
+  const SUBSTANCE_ACTION = 'set_substance_module';
+  // Substance Module (stage 3): each substance by the name of its level, never
+  // by an amount, mirroring the balance catalog.
+  const SUBSTANCES = [
+    ['alcohol', 'Alcohol', 'Sober', { buzzed: 'Buzzed', tipsy: 'Tipsy', drunk: 'Drunk', wasted: 'Very drunk' }],
+    ['cannabis', 'Cannabis', 'Clear', { mellow: 'Mellow', high: 'High', stoned: 'Stoned', too_high: 'Too high' }],
+    ['tobacco', 'Tobacco', 'No craving', {
+      urge: 'Urge to smoke', craving: 'Craving', strong_craving: 'Strong craving', intense_craving: 'Intense craving',
+    }],
+  ];
+  const SUBSTANCE_EXTRAS = { alcohol: ['hangoverUntilAt', 'Hangover'], tobacco: ['dizzyUntilAt', 'Dizzy'] };
+  const UNCONFIRMED_FREEZE_AFTER_MS = 12 * 60 * 60_000;
+  const NEEDS = [
+    ['energy', 'Energy', 'M13 2 4 14h7l-1 8 9-12h-7z'],
+    ['health', 'Health', 'M12 20S3 15 3 8a4 4 0 0 1 9-1 4 4 0 0 1 9 1c0 7-9 12-9 12z'],
+    ['satiety', 'Satiety', 'M4 3v5a2 2 0 0 0 4 0V3M6 10v11M16 3c-3 2-4 6-4 10h4m0-10v18'],
+    ['hydration', 'Hydration', 'M12 3c-3 4-7 8-7 12a7 7 0 0 0 14 0c0-4-4-8-7-12zM8 15a4 4 0 0 0 4 4'],
+    ['bladder', 'Bladder', 'M4 7c3-2 5 2 8 2s5-4 8-2v5a8 8 0 0 1-8 8 8 8 0 0 1-8-8zM12 20v2'],
+    ['desire', 'Desire', 'M12 3c5 5 7 8 7 12a7 7 0 0 1-14 0c0-3 1-5 4-8 0 3 1 4 2 4 2-2 2-5 1-8z'],
+    ['hygiene', 'Hygiene', 'M3 14h18M6 14v3a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4v-3M7 14V6a3 3 0 0 1 6 0M14 7l1 2m2-2 1 2'],
+    ['social', 'Social', 'M8 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2m2-17a4 4 0 0 1 0 8m2 2a5 5 0 0 1 4 5v2'],
+  ];
+  // Mirrors NEEDS_SCHEMA_VERSION (4). A version 2 or 3 record is shown as it is:
+  // the next Tick upgrades it. An earlier record waits for a new Interview.
+  const RECORD_VERSIONS = [2, 3, 4];
+  // Each Need Band with its label and Need Grade (the global level that sets
+  // the colour), mirroring the balance catalog. Energy keeps the global names.
+  const BAND_LABELS = {
+    energy: {
+      optimal: ['Rested', 'optimal'], good: ['Alert', 'good'], moderate: ['Slightly tired', 'moderate'],
+      low: ['Tired', 'low'], critical: ['Exhausted', 'critical'],
+    },
+    health: {
+      healthy: ['Healthy', 'optimal'], slightly_unwell: ['Slightly unwell', 'good'], unwell: ['Unwell', 'moderate'],
+      debilitated: ['Debilitated', 'low'], critical: ['Critical', 'critical'],
+    },
+    satiety: {
+      sated: ['Sated', 'optimal'], satisfied: ['Satisfied', 'good'], peckish: ['Peckish', 'moderate'],
+      hungry: ['Hungry', 'low'], very_hungry: ['Very hungry', 'critical'],
+    },
+    hydration: {
+      well_hydrated: ['Well hydrated', 'optimal'], comfortable: ['Comfortable', 'good'], thirsty: ['Thirsty', 'moderate'],
+      very_thirsty: ['Very thirsty', 'low'], severely_depleted: ['Severely depleted', 'critical'],
+    },
+    bladder: {
+      empty: ['Empty', 'optimal'], comfortable: ['Comfortable', 'good'], pressing: ['Pressing', 'moderate'],
+      urgent: ['Urgent', 'low'], bursting: ['Bursting', 'critical'],
+    },
+    desire: {
+      minimal: ['Minimal', 'optimal'], low: ['Low', 'good'], moderate: ['Moderate', 'moderate'],
+      elevated: ['Elevated', 'low'], intense: ['Intense', 'critical'],
+    },
+    hygiene: {
+      fresh: ['Fresh', 'optimal'], comfortable: ['Comfortable', 'good'], needs_freshening: ['Needs freshening', 'moderate'],
+      unclean: ['Unclean', 'low'], very_unclean: ['Very unclean', 'critical'],
+    },
+    social: {
+      fulfilled: ['Fulfilled', 'optimal'], content: ['Content', 'good'], seeking_connection: ['Seeking connection', 'moderate'],
+      socially_unsatisfied: ['Socially unsatisfied', 'low'], very_unsatisfied: ['Very unsatisfied', 'critical'],
+    },
+  };
+  const dateFormatter = new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+  });
+  const fields = Object.fromEntries(
+    ['companion', 'refresh', 'progress', 'interview', 'warning', 'list', 'updated', 'processed', 'assessed',
+      'interview-state', 'asks', 'tells', 'error'].map((id) => [id, document.getElementById('needs-' + id)]),
+  );
+  const rowFields = new Map();
+  const substanceFields = Object.fromEntries(['panel', 'status', 'notice', 'list', 'toggle', 'warning']
+    .map((id) => [id, document.getElementById('substance-' + id)]));
+  let roster = [];
+  let companions = {};
+  let readFailure = '';
+  let rosterFailure = '';
+  let interviewFailure = '';
+  let substanceFailure = '';
+  let busy = false;
+  let substanceBusy = false;
+  let stateKnown = false;
+  let rosterKnown = false;
+  let rosterRequest;
+  let stateRequest;
+  const otherActionBusy = () => typeof workshopBridge.isActionBusy === 'function' && workshopBridge.isActionBusy();
+
+  function isPlainObject(value) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+  }
+
+  function parseIsoTimestamp(value) {
+    const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
+    return Number.isFinite(parsed) && new Date(parsed).toISOString() === value ? parsed : NaN;
+  }
+
+  function setBusyAttribute(element, isBusy) {
+    if (typeof element?.setAttribute !== 'function' || typeof element?.removeAttribute !== 'function') return;
+    if (isBusy) element.setAttribute('aria-busy', 'true');
+    else element.removeAttribute('aria-busy');
+  }
+
+  function renderRows() {
+    for (const [needId, label, path] of NEEDS) {
+      const row = document.createElement('li');
+      row.className = 'need-row';
+      row.dataset.polarity = ['bladder', 'desire'].includes(needId) ? 'pressure' : 'condition';
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.classList.add('need-icon');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.setAttribute('fill', 'none');
+      icon.setAttribute('stroke', 'currentColor');
+      icon.setAttribute('stroke-width', '1.6');
+      icon.setAttribute('stroke-linecap', 'round');
+      icon.setAttribute('stroke-linejoin', 'round');
+      const line = document.createElementNS(icon.namespaceURI, 'path');
+      line.setAttribute('d', path);
+      icon.append(line);
+
+      const content = document.createElement('div');
+      const main = document.createElement('div');
+      main.className = 'need-main';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const value = document.createElement('span');
+      value.className = 'need-value';
+      main.append(name, value);
+
+      const meter = document.createElement('div');
+      meter.className = 'need-bar';
+      meter.setAttribute('role', 'meter');
+      meter.setAttribute('aria-valuemin', '0');
+      meter.setAttribute('aria-valuemax', '100');
+      meter.setAttribute('aria-label', label);
+      const fill = document.createElement('span');
+      fill.className = 'need-bar-fill';
+      meter.append(fill);
+
+      const meta = document.createElement('div');
+      meta.className = 'need-meta';
+      const band = document.createElement('span');
+      band.className = 'need-indicator';
+      const delta = document.createElement('span');
+      delta.className = 'need-delta';
+      meta.append(band, delta);
+
+      content.append(main, meter, meta);
+      row.append(icon, content);
+      fields.list.append(row);
+      rowFields.set(needId, { row, meter, fill, value, band, delta });
+    }
+  }
+
+  function showDate(value) {
+    const ms = parseIsoTimestamp(value);
+    return Number.isFinite(ms) ? dateFormatter.format(new Date(ms)) : '—';
+  }
+
+  function isVisibleNeed(needId, need) {
+    return Number.isFinite(need?.currentValue) && need.currentValue >= 0 && need.currentValue <= 100 &&
+      typeof need.currentBand === 'string' && Object.hasOwn(BAND_LABELS[needId], need.currentBand);
+  }
+
+  function isOutdatedRecord(record) {
+    return Number.isSafeInteger(record?.version) && record.version >= 1 && record.version < RECORD_VERSIONS[0];
+  }
+
+  // Answered traits, and how many of them the companion did not know: those take the neutral value.
+  function describeTraits(traitProfile) {
+    const values = isPlainObject(traitProfile) ? Object.values(traitProfile) : [];
+    const neutral = values.filter((value) => value === 'unknown').length;
+    const verified = values.length - neutral;
+    return `${verified} ${verified === 1 ? 'trait verified' : 'traits verified'}` +
+      (neutral ? ` · ${neutral} neutral` : '');
+  }
+
+  function render() {
+    const kinId = fields.companion.value;
+    const stored = Object.hasOwn(companions, kinId) ? companions[kinId] : undefined;
+    // A record from an earlier version needs a new Interview, like a companion without one.
+    const record = isOutdatedRecord(stored) ? undefined : stored;
+    const phase = record?.simulationPhase;
+    const initialized = phase === 'ready' || phase === 'simulating';
+    const traitProfile = record?.traitProfile;
+    const complete = initialized && record.interviewStatus === 'completed' &&
+      isPlainObject(traitProfile) &&
+      NEEDS.every(([id]) => isVisibleNeed(id, record.needs?.[id]));
+    const invalidRecord = record !== undefined && (!RECORD_VERSIONS.includes(record.version) ||
+      !['uninitialized', 'interviewing', 'ready', 'simulating'].includes(phase) || (initialized && !complete));
+    const knownCompanion = roster.some(({ id }) => id === kinId);
+    const verifiedTraits = describeTraits(traitProfile);
+    const progress = busy ? `Processing interview · ${verifiedTraits}` :
+      rosterFailure ? 'Companion availability could not be verified.' :
+      readFailure || invalidRecord ? 'Interview state could not be verified.' :
+      !stateKnown || !rosterKnown ? 'Loading companion state…' :
+      !knownCompanion ? 'Attach a companion in Kindroid Workshop to begin.' :
+      complete ? `Interview complete · ${verifiedTraits}` : phase === 'interviewing'
+        ? `Incomplete · ${verifiedTraits}` : 'Interview required';
+    if (fields.progress.textContent !== progress) fields.progress.textContent = progress;
+    const actionBusy = otherActionBusy();
+    fields.companion.disabled = busy || substanceBusy || actionBusy || !roster.length;
+    fields.interview.disabled = busy || substanceBusy || actionBusy || !stateKnown || !knownCompanion ||
+      !!readFailure || !!rosterFailure || invalidRecord || complete;
+    setBusyAttribute(fields.interview, busy);
+    fields.interview.hidden = complete;
+    fields.refresh.disabled = busy || substanceBusy || actionBusy || !!rosterRequest || !!stateRequest;
+    fields.interview.textContent = phase === 'interviewing' ? 'Resume interview' : 'Start interview';
+    const pendingSinceMs = complete ? parseIsoTimestamp(record?.assessmentPendingSinceAt) : NaN;
+    // Mirrors NEEDS_UNCONFIRMED_FREEZE_AFTER_HOURS: past it, the Needs stop changing.
+    const frozen = Date.now() - pendingSinceMs > UNCONFIRMED_FREEZE_AFTER_MS;
+    const assessmentWarning = Number.isFinite(pendingSinceMs) && (frozen
+      ? 'Assessments have been unconfirmed for over 12 hours. Needs are paused until the companion can be assessed.'
+      : 'Recent assessments could not be confirmed. Needs may be outdated.');
+    const warning = [rosterFailure, readFailure, interviewFailure,
+      invalidRecord && 'The stored companion record is invalid.', assessmentWarning].filter(Boolean).join(' ');
+    if (fields.warning.textContent !== warning) fields.warning.textContent = warning;
+    fields.warning.hidden = !warning;
+
+    for (const [needId, nodes] of rowFields) {
+      const need = complete ? record?.needs?.[needId] : undefined;
+      const value = need?.currentValue;
+      const band = need?.currentBand;
+      // Desire is simulated only for a companion who confirmed being an adult.
+      const off = complete && needId === 'desire' && traitProfile.adult !== 'yes';
+      const visible = !off && isVisibleNeed(needId, need);
+      nodes.row.toggleAttribute('data-off', off);
+      if (visible) {
+        const [label, grade] = BAND_LABELS[needId][band];
+        const bandLabel = needId === 'energy' && record.sleepState === 'sleeping' ? `Asleep · ${label}` : label;
+        nodes.row.dataset.band = band;
+        nodes.row.dataset.grade = grade;
+        nodes.meter.setAttribute('aria-valuenow', String(value));
+        nodes.meter.setAttribute('aria-valuetext', `${Math.round(value)} of 100 · ${bandLabel}`);
+        nodes.meter.removeAttribute('aria-hidden');
+        nodes.fill.style.width = value + '%';
+        nodes.value.textContent = Math.round(value) + ' / 100';
+        nodes.band.textContent = bandLabel;
+        const delta = Number.isFinite(need.previousValue) ? value - need.previousValue : 0;
+        const rounded = Number(delta.toFixed(2));
+        nodes.delta.textContent = rounded ? (rounded > 0 ? '+' : '') + rounded : '';
+      } else {
+        nodes.row.removeAttribute('data-band');
+        nodes.row.removeAttribute('data-grade');
+        nodes.meter.removeAttribute('aria-valuenow');
+        nodes.meter.removeAttribute('aria-valuetext');
+        nodes.meter.setAttribute('aria-hidden', 'true');
+        nodes.fill.style.width = '0';
+        nodes.value.textContent = '—';
+        nodes.band.textContent = off ? 'Off' : '';
+        nodes.delta.textContent = '';
+      }
+    }
+
+    renderSubstances(complete ? record : undefined, knownCompanion && !readFailure && !rosterFailure && !invalidRecord);
+
+    const updatedAt = record?.lastProcessedAt ?? record?.interviewCompletedAt;
+    const validUpdatedAt = Number.isFinite(parseIsoTimestamp(updatedAt));
+    fields.updated.textContent = showDate(updatedAt);
+    if (validUpdatedAt) {
+      fields.updated.dateTime = updatedAt;
+      if (typeof fields.updated.setAttribute === 'function') fields.updated.setAttribute('datetime', updatedAt);
+    } else {
+      fields.updated.dateTime = '';
+      if (typeof fields.updated.removeAttribute === 'function') fields.updated.removeAttribute('datetime');
+    }
+    fields.processed.textContent = showDate(record?.lastProcessedAt);
+    fields.assessed.textContent = showDate(record?.lastAssessmentAt);
+    fields['interview-state'].textContent = typeof record?.interviewStatus === 'string'
+      ? record.interviewStatus.replaceAll('_', ' ') : '—';
+    const askCount = record?.diagnostics?.askCount;
+    const tellCount = record?.diagnostics?.tellCount;
+    fields.asks.textContent = Number.isSafeInteger(askCount) && askCount >= 0 ? String(askCount) : '—';
+    fields.tells.textContent = Number.isSafeInteger(tellCount) && tellCount >= 0 ? String(tellCount) : '—';
+    const error = record?.diagnostics?.lastError;
+    const code = typeof error === 'string' ? error : error?.code;
+    fields.error.textContent = typeof code === 'string' ? code.replaceAll('_', ' ') : '—';
+  }
+
+  function isActiveClock(value) {
+    const untilMs = parseIsoTimestamp(value);
+    return Number.isFinite(untilMs) && untilMs > Date.now();
+  }
+
+  // The optional section: shown only for an adult companion whose Interview is
+  // complete. Off, it shows the notice and "Turn on"; on, each substance's level.
+  function renderSubstances(record, usable) {
+    const module = record?.substanceModule;
+    const eligible = record !== undefined && record.traitProfile.adult === 'yes' &&
+      (module?.status === 'on' || module?.status === 'off');
+    substanceFields.panel.hidden = !eligible;
+    const on = eligible && module.status === 'on';
+    const status = substanceBusy ? (on ? 'Turning off…' : 'Asking the companion…') : on ? 'On' : 'Off';
+    if (substanceFields.status.textContent !== status) substanceFields.status.textContent = status;
+    substanceFields.notice.hidden = on;
+    substanceFields.toggle.textContent = on ? 'Turn off' : 'Turn on';
+    substanceFields.toggle.classList.toggle('primary', !on);
+    substanceFields.toggle.disabled = !eligible || !usable || busy || substanceBusy || otherActionBusy();
+    setBusyAttribute(substanceFields.toggle, substanceBusy);
+    substanceFields.list.hidden = !on;
+    const rows = on ? SUBSTANCES.map(([id, label, none, levels]) => {
+      const frequency = record.traitProfile[id + 'Frequency'];
+      const used = frequency !== undefined && frequency !== 'none' && frequency !== 'unknown';
+      const level = record.substances?.[id]?.currentLevel;
+      const extra = SUBSTANCE_EXTRAS[id];
+      const parts = [!used ? 'Not used' : (Object.hasOwn(levels, level ?? '') ? levels[level] : none)];
+      if (used && extra && isActiveClock(record.conditions?.[extra[0]])) parts.push(extra[1]);
+      const row = document.createElement('li');
+      row.toggleAttribute('data-active', used && (Object.hasOwn(levels, level ?? '') || parts.length > 1));
+      const name = document.createElement('span');
+      name.textContent = label;
+      const value = document.createElement('span');
+      value.textContent = parts.join(' · ');
+      row.append(name, value);
+      return row;
+    }) : [];
+    substanceFields.list.replaceChildren(...rows);
+    const warning = eligible ? substanceFailure : '';
+    if (substanceFields.warning.textContent !== warning) substanceFields.warning.textContent = warning;
+    substanceFields.warning.hidden = !warning;
+  }
+
+  function setRoster(available, current) {
+    if (!Array.isArray(available) || available.some((kin) =>
+      kin === null || typeof kin !== 'object' || Array.isArray(kin) ||
+      typeof kin.id !== 'string' || !kin.id || typeof kin.name !== 'string')) {
+      throw new Error('Invalid roster.');
+    }
+    const currentId = typeof current === 'string' && current ? current : '';
+    const keep = rosterKnown && fields.companion.value ? fields.companion.value : currentId;
+    roster = available;
+    rosterKnown = true;
+    fields.companion.replaceChildren(...roster.map(({ id, name }) => new Option(name || id, id)));
+    if (roster.some(({ id }) => id === keep)) fields.companion.value = keep;
+    else if (roster.some(({ id }) => id === currentId)) fields.companion.value = currentId;
+    if (!roster.length) {
+      fields.companion.add(new Option('No attached companions', ''));
+      fields.companion.value = '';
+    }
+    rosterFailure = '';
+    render();
+  }
+
+  function refreshState() {
+    if (stateRequest) return stateRequest;
+    stateRequest = readFile(STATE_PATH).then((body) => {
+      const state = body === null ? { version: 1, companions: {} } : JSON.parse(body);
+      if (!isPlainObject(state) || state.version !== 1 || !isPlainObject(state.companions)) {
+        throw new Error('Invalid state.');
+      }
+      companions = state.companions;
+      stateKnown = true;
+      readFailure = '';
+    }).catch(() => {
+      readFailure = 'Saved Needs State could not be verified.';
+    }).finally(() => {
+      stateRequest = undefined;
+      render();
+    });
+    return stateRequest;
+  }
+
+  function refreshRoster() {
+    if (rosterRequest) return rosterRequest;
+    rosterRequest = request({ kin: 'kins' }, 8000).then((answer) => {
+      if (answer.ok !== true) throw new Error('Unavailable roster.');
+      setRoster(answer.kins, answer.current);
+    }).catch(() => {
+      rosterFailure = 'The companion list could not be confirmed.';
+      if (!rosterKnown && !roster.length) {
+        fields.companion.replaceChildren(new Option('Roster unavailable', ''));
+        fields.companion.value = '';
+      }
+    }).finally(() => {
+      rosterRequest = undefined;
+      render();
+    });
+    return rosterRequest;
+  }
+
+  window.addEventListener('message', ({ source, data }) => {
+    if (source !== window.parent || !data || typeof data !== 'object' || Array.isArray(data) ||
+        data.kin !== 'kins' || data.ok !== true || data.id != null) return;
+    try { setRoster(data.kins, data.current); } catch { /* Wait for the next roster refresh. */ }
+  });
+
+  fields.interview.addEventListener('click', async () => {
+    if (busy || substanceBusy || otherActionBusy() || fields.interview.disabled) return;
+    const kinId = fields.companion.value;
+    busy = true;
+    interviewFailure = '';
+    render();
+    const poll = setInterval(refreshState, 3500);
+    try {
+      const reply = await request({ kin: 'action', name: INTERVIEW_ACTION, input: { kinId } }, 130000);
+      if (reply.ok !== true) interviewFailure = typeof reply.summary === 'string'
+        ? reply.summary : 'The interview was not completed. Please try again.';
+    } catch {
+      interviewFailure = 'The Workshop did not confirm the interview.';
+    } finally {
+      clearInterval(poll);
+      await stateRequest;
+      await refreshState();
+      busy = false;
+      render();
+    }
+  });
+  substanceFields.toggle.addEventListener('click', async () => {
+    if (busy || substanceBusy || otherActionBusy() || substanceFields.toggle.disabled) return;
+    const kinId = fields.companion.value;
+    const record = Object.hasOwn(companions, kinId) ? companions[kinId] : undefined;
+    const enabled = record?.substanceModule?.status !== 'on';
+    substanceBusy = true;
+    substanceFailure = '';
+    render();
+    try {
+      const reply = await request({ kin: 'action', name: SUBSTANCE_ACTION, input: { kinId, enabled } }, 130000);
+      if (reply.ok !== true) substanceFailure = typeof reply.summary === 'string'
+        ? reply.summary : 'The substance module was not changed. Please try again.';
+    } catch {
+      substanceFailure = 'The Workshop did not confirm the substance module.';
+    } finally {
+      await stateRequest;
+      await refreshState();
+      substanceBusy = false;
+      render();
+    }
+  });
+  fields.companion.addEventListener('change', () => {
+    interviewFailure = '';
+    substanceFailure = '';
+    render();
+  });
+  fields.refresh.addEventListener('click', () => {
+    if (busy || substanceBusy || otherActionBusy() || fields.refresh.disabled) return;
+    interviewFailure = '';
+    substanceFailure = '';
+    refreshRoster();
+    refreshState();
+    render();
+  });
+
+  workshopBridge.subscribe?.((event) => {
+    if (event?.type === 'cycleCompleted') {
+      if (!busy && !substanceBusy) refreshState();
+    } else if (event?.type === 'actionBusy') {
+      render();
+    }
+  });
+
+  renderRows();
+  refreshRoster();
+  refreshState();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !busy && !substanceBusy) {
+      refreshRoster();
+      refreshState();
+    }
+  });
+  setInterval(() => {
+    if (!document.hidden && !busy && !substanceBusy) refreshState();
+  }, 300000);
+})();
