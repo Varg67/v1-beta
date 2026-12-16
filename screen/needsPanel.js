@@ -104,6 +104,16 @@
   let rosterKnown = false;
   let rosterRequest;
   let stateRequest;
+  // A failed roster read is retried on its own, sooner at first, so a Workshop
+  // that was not ready when the Screen opened does not leave the panel locked.
+  const ROSTER_RETRY_MS = [2000, 4000, 8000, 15000, 30000, 60000];
+  let rosterRetries = 0;
+  let rosterRetryTimer;
+  // A state read during the Interview is retried before the Interview counts
+  // its progress as unverified.
+  const STATE_READ_ATTEMPTS = 3;
+  const STATE_RETRY_MS = 1500;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const otherActionBusy = () => typeof workshopBridge.isActionBusy === 'function' && workshopBridge.isActionBusy();
 
   function isPlainObject(value) {
@@ -200,9 +210,12 @@
 
   // Questions settled (`unknown` included) out of those the companion is asked,
   // and when the current 5-minute window ends.
+  // Until `adult` is answered the Desire questions count, so the total only
+  // shrinks (and the bar only grows) once the companion is not a confirmed adult.
   function describeInterview(record) {
     const traitProfile = isPlainObject(record?.traitProfile) ? record.traitProfile : {};
-    const traitIds = INTERVIEW_TRAITS.filter((id) => !DESIRE_TRAITS.includes(id) || traitProfile.adult === 'yes');
+    const desireAsked = !Object.hasOwn(traitProfile, 'adult') || traitProfile.adult === 'yes';
+    const traitIds = INTERVIEW_TRAITS.filter((id) => !DESIRE_TRAITS.includes(id) || desireAsked);
     const startedMs = parseIsoTimestamp(record?.interviewProgress?.windowStartedAt);
     return {
       confirmed: traitIds.filter((id) => Object.hasOwn(traitProfile, id)).length,
@@ -233,8 +246,11 @@
     const endsMs = Number.isFinite(windowEndsMs) && record?.interviewStatus === 'in_progress'
       ? windowEndsMs : interviewClickedMs + INTERVIEW_WINDOW_MS;
     const timed = busy && Number.isFinite(endsMs);
-    const time = timed
-      ? `Waiting for the companion's answers · ${formatRemaining(endsMs - Date.now())} left of 5:00` : '';
+    // The last run may still be asking after the window ends: say so, not 0:00.
+    const remainingMs = endsMs - Date.now();
+    const time = !timed ? '' : remainingMs > 0
+      ? `Waiting for the companion's answers · ${formatRemaining(remainingMs)} left of 5:00`
+      : 'Finishing the last questions…';
     if (fields['interview-time'].textContent !== time) fields['interview-time'].textContent = time;
     fields['interview-time'].hidden = !timed;
   }
@@ -253,34 +269,47 @@
     const invalidRecord = record !== undefined && (!RECORD_VERSIONS.includes(record.version) ||
       !['uninitialized', 'interviewing', 'ready', 'simulating'].includes(phase) || (initialized && !complete));
     const knownCompanion = roster.some(({ id }) => id === kinId);
+    // A roster that was confirmed earlier still names the companion: a later
+    // failed read only warns, and the Workshop rejects a companion that left.
+    const rosterBlocked = !!rosterFailure && !knownCompanion;
+    // During the Interview a missed state read keeps the last confirmed progress.
+    const stateBlocked = !!readFailure && !(busy && stateKnown);
     const verifiedTraits = describeTraits(traitProfile);
     const interview = describeInterview(record);
     const confirmedTraits = `${interview.confirmed} of ${interview.total} traits confirmed`;
+    // A record still `in_progress` within its window, seen while this Screen runs no Interview: the
+    // Screen was closed or reopened mid-Interview, and "Resume" continues the same window.
+    const windowOpen = record?.interviewStatus === 'in_progress' && interview.windowEndsMs > Date.now();
     const progress = busy ? `Interviewing · ${confirmedTraits}` :
-      rosterFailure ? 'Companion availability could not be verified.' :
-      readFailure || invalidRecord ? 'Interview state could not be verified.' :
+      rosterBlocked ? 'Companion availability could not be verified.' :
+      stateBlocked || invalidRecord ? 'Interview state could not be verified.' :
       !stateKnown || !rosterKnown ? 'Loading companion state…' :
       !knownCompanion ? 'Attach a companion in Kindroid Workshop to begin.' :
       complete ? `Interview complete · ${verifiedTraits}` : phase === 'interviewing'
-        ? `Incomplete · ${confirmedTraits}` : 'Interview required';
+        ? `${windowOpen ? 'Paused' : 'Incomplete'} · ${confirmedTraits}` : 'Interview required';
     if (fields.progress.textContent !== progress) fields.progress.textContent = progress;
-    renderInterviewMeter(record, !complete && knownCompanion && !readFailure && !rosterFailure && !invalidRecord &&
+    renderInterviewMeter(record, !complete && knownCompanion && !stateBlocked && !rosterBlocked && !invalidRecord &&
       (busy || phase === 'interviewing'));
     const actionBusy = otherActionBusy();
     fields.companion.disabled = busy || substanceBusy || actionBusy || !roster.length;
-    fields.interview.disabled = busy || substanceBusy || actionBusy || !stateKnown || !knownCompanion ||
-      !!readFailure || !!rosterFailure || invalidRecord || complete;
+    // While this Screen interviews, the button stays focusable (aria-disabled)
+    // so keyboard focus is not dropped; the click handler ignores it.
+    fields.interview.disabled = !busy && (substanceBusy || actionBusy || !stateKnown || !knownCompanion ||
+      stateBlocked || rosterBlocked || invalidRecord || complete);
+    if (busy) fields.interview.setAttribute('aria-disabled', 'true');
+    else fields.interview.removeAttribute('aria-disabled');
     setBusyAttribute(fields.interview, busy);
     fields.interview.hidden = complete;
     fields.refresh.disabled = busy || substanceBusy || actionBusy || !!rosterRequest || !!stateRequest;
-    fields.interview.textContent = phase === 'interviewing' ? 'Resume interview' : 'Start interview';
+    const buttonLabel = busy ? 'Interviewing…' : phase === 'interviewing' ? 'Resume interview' : 'Start interview';
+    if (fields.interview.textContent !== buttonLabel) fields.interview.textContent = buttonLabel;
     const pendingSinceMs = complete ? parseIsoTimestamp(record?.assessmentPendingSinceAt) : NaN;
     // Mirrors NEEDS_UNCONFIRMED_FREEZE_AFTER_HOURS: past it, the Needs stop changing.
     const frozen = Date.now() - pendingSinceMs > UNCONFIRMED_FREEZE_AFTER_MS;
     const assessmentWarning = Number.isFinite(pendingSinceMs) && (frozen
       ? 'Assessments have been unconfirmed for over 12 hours. Needs are paused until the companion can be assessed.'
       : 'Recent assessments could not be confirmed. Needs may be outdated.');
-    const warning = [rosterFailure, readFailure, interviewFailure,
+    const warning = [rosterFailure, stateBlocked && readFailure, interviewFailure,
       invalidRecord && 'The stored companion record is invalid.', assessmentWarning].filter(Boolean).join(' ');
     if (fields.warning.textContent !== warning) fields.warning.textContent = warning;
     fields.warning.hidden = !warning;
@@ -320,7 +349,7 @@
       }
     }
 
-    renderSubstances(complete ? record : undefined, knownCompanion && !readFailure && !rosterFailure && !invalidRecord);
+    renderSubstances(complete ? record : undefined, knownCompanion && !stateBlocked && !rosterBlocked && !invalidRecord);
 
     const updatedAt = record?.lastProcessedAt ?? record?.interviewCompletedAt;
     const validUpdatedAt = Number.isFinite(parseIsoTimestamp(updatedAt));
@@ -406,9 +435,13 @@
       fields.companion.value = '';
     }
     rosterFailure = '';
+    rosterRetries = 0;
+    clearTimeout(rosterRetryTimer);
+    rosterRetryTimer = undefined;
     render();
   }
 
+  // Resolves true once the Needs State is read and valid, false otherwise.
   function refreshState() {
     if (stateRequest) return stateRequest;
     stateRequest = readFile(STATE_PATH).then((body) => {
@@ -419,8 +452,10 @@
       companions = state.companions;
       stateKnown = true;
       readFailure = '';
+      return true;
     }).catch(() => {
       readFailure = 'Saved Needs State could not be verified.';
+      return false;
     }).finally(() => {
       stateRequest = undefined;
       render();
@@ -428,17 +463,30 @@
     return stateRequest;
   }
 
+  function scheduleRosterRetry() {
+    clearTimeout(rosterRetryTimer);
+    const delay = ROSTER_RETRY_MS[Math.min(rosterRetries, ROSTER_RETRY_MS.length - 1)];
+    rosterRetries += 1;
+    rosterRetryTimer = setTimeout(() => {
+      rosterRetryTimer = undefined;
+      if (!document.hidden) refreshRoster();
+    }, delay);
+  }
+
   function refreshRoster() {
     if (rosterRequest) return rosterRequest;
+    clearTimeout(rosterRetryTimer);
+    rosterRetryTimer = undefined;
     rosterRequest = request({ kin: 'kins' }, 8000).then((answer) => {
       if (answer.ok !== true) throw new Error('Unavailable roster.');
       setRoster(answer.kins, answer.current);
     }).catch(() => {
-      rosterFailure = 'The companion list could not be confirmed.';
+      rosterFailure = 'The companion list could not be confirmed. Retrying…';
       if (!rosterKnown && !roster.length) {
         fields.companion.replaceChildren(new Option('Roster unavailable', ''));
         fields.companion.value = '';
       }
+      scheduleRosterRetry();
     }).finally(() => {
       rosterRequest = undefined;
       render();
@@ -452,9 +500,27 @@
     try { setRoster(data.kins, data.current); } catch { /* Wait for the next roster refresh. */ }
   });
 
+  // Reads the Needs State again, a few times, before the Interview counts
+  // its progress as unverified.
+  async function readStateConfirmed() {
+    for (let attempt = 0; attempt < STATE_READ_ATTEMPTS; attempt += 1) {
+      if (attempt) await wait(STATE_RETRY_MS);
+      await stateRequest;
+      if (await refreshState()) return true;
+    }
+    return false;
+  }
+
+  const recordOf = (kinId) => Object.hasOwn(companions, kinId) ? companions[kinId] : undefined;
+
   fields.interview.addEventListener('click', async () => {
     if (busy || substanceBusy || otherActionBusy() || fields.interview.disabled) return;
     const kinId = fields.companion.value;
+    // Resuming a window that already ended: the first run only closes it as
+    // `incomplete`, so the Screen starts once more and a new window opens.
+    const before = recordOf(kinId);
+    let reopenWindow = before?.interviewStatus === 'in_progress' &&
+      !(describeInterview(before).windowEndsMs > Date.now());
     busy = true;
     interviewFailure = '';
     interviewClickedMs = Date.now();
@@ -468,18 +534,23 @@
       // next one until the Interview is complete or the run reports a failure.
       for (let run = 0; run < MAX_INTERVIEW_RUNS; run += 1) {
         const reply = await request({ kin: 'action', name: INTERVIEW_ACTION, input: { kinId } }, 130000);
+        const confirmed = await readStateConfirmed();
+        const record = recordOf(kinId);
         if (reply.ok !== true) {
+          if (reopenWindow && confirmed && record?.interviewStatus === 'incomplete') {
+            reopenWindow = false;
+            interviewClickedMs = Date.now();
+            continue;
+          }
           interviewFailure = typeof reply.summary === 'string'
             ? reply.summary : 'The interview was not completed. Please try again.';
           break;
         }
-        await stateRequest;
-        await refreshState();
-        if (readFailure) {
+        reopenWindow = false;
+        if (!confirmed) {
           interviewFailure = 'The interview progress could not be verified. Please try again.';
           break;
         }
-        const record = Object.hasOwn(companions, kinId) ? companions[kinId] : undefined;
         if (record?.simulationPhase !== 'interviewing' || record.interviewStatus !== 'in_progress') break;
         if (run === MAX_INTERVIEW_RUNS - 1) interviewFailure = 'The interview was not completed. Please try again.';
       }
@@ -488,8 +559,16 @@
     } finally {
       clearInterval(poll);
       clearInterval(countdown);
-      await stateRequest;
-      await refreshState();
+      const confirmed = await readStateConfirmed();
+      // The loop can end with no failure reported but the Interview not done
+      // (a run that saved nothing, a record another run changed): say so.
+      const record = recordOf(kinId);
+      const done = record?.simulationPhase === 'ready' || record?.simulationPhase === 'simulating';
+      if (!interviewFailure && confirmed && !done) {
+        const { confirmed: settled, total } = describeInterview(record);
+        interviewFailure = `The interview stopped at ${settled} of ${total} traits. ` +
+          'Valid progress was saved. Resume the interview to continue.';
+      }
       busy = false;
       render();
     }

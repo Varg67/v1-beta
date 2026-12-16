@@ -103,7 +103,8 @@ button { min-height: 44px; padding: .45rem .9rem; border: 1px solid var(--line);
 button:hover:not(:disabled) { border-color: var(--accent-deep); color: var(--accent-deep); }
 button.primary { background: var(--accent); border-color: var(--accent); color: white; }
 button.primary:hover:not(:disabled) { background: var(--accent-deep); color: white; }
-button:disabled { border: 1px dashed var(--line); background: transparent; color: var(--muted); cursor: default; }
+button:disabled, button[aria-disabled="true"] { border: 1px dashed var(--line); background: transparent; color: var(--muted); cursor: default; }
+button.primary[aria-disabled="true"]:hover { background: transparent; color: var(--muted); }
 .detail, .notice { margin-top: .7rem; font-size: .87rem; overflow-wrap: anywhere; }
 .notice { padding: .65rem .8rem; color: var(--danger); background: var(--danger-tint); border: 1px solid var(--danger-line); border-radius: 14px; }
 @media (max-width: 340px) {
