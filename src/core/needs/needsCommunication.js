@@ -199,7 +199,6 @@ function planTellOperations(record, currentTimeMs, timeZone, { resend = false } 
   // up to MAX_CONCURRENT_L1_TELLS. If a capped L1 step-down leaves an earlier
   // L2+ Tell in place, retract/clear it so stale Tells do not linger. Only band
   // keys count: Event Tells are not warnings.
-  const opById = new Map(operations.filter((op) => op.channel === BAND_CHANNEL).map((op) => [op.id, op]));
   let activeL1Count = 0;
   for (const id of NEED_IDS) {
     const need = record.needs[id];
@@ -210,10 +209,9 @@ function planTellOperations(record, currentTimeMs, timeZone, { resend = false } 
         parseTimestamp(need.tellExpiresAt) <= currentTimeMs) {
       continue;
     }
-    const op = opById.get(id);
-    if (!op || (op.operation === 'send' && isActiveL1CoreTell(id, op.choice.tellId))) {
-      activeL1Count += 1;
-    }
+    // An L1 about to be replaced or retracted still counts: it stays in place
+    // if that call fails, so its slot is not handed to another Need this hour.
+    activeL1Count += 1;
   }
   const capped = operations.flatMap((op) => {
     if (op.channel !== BAND_CHANNEL || op.operation !== 'send' || !isActiveL1CoreTell(op.id, op.choice.tellId)) return [op];

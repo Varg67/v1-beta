@@ -61,6 +61,13 @@ export function recordDiagnostic(record, channel, recordedAt, code, fallbackCode
   };
 }
 
+// The evidence of a subject's latest minute already counted: one id, or the
+// ids of every item told at that minute.
+function isActivityEventIds(value) {
+  const isId = (eventId) => typeof eventId === 'string' && eventId.length <= 160;
+  return isId(value) || (Array.isArray(value) && value.length > 0 && value.length <= 18 && value.every(isId));
+}
+
 function isDiagnostic(lastError) {
   return lastError === null || (isRecord(lastError) && ['ask', 'tell'].includes(lastError.channel) &&
     Number.isFinite(parseTimestamp(lastError.recordedAt)) &&
@@ -346,8 +353,8 @@ function validateRecordVersion(record, version) {
       !isDiagnostic(lastError)) return false;
 
   if (!validateAssessment(record.lastAssessment) ||
-      !Object.entries(record.lastActivityEventIds).every(([id, eventId]) =>
-        ASSESSMENT_SUBJECT_IDS.includes(id) && typeof eventId === 'string' && eventId.length <= 160)) return false;
+      !Object.entries(record.lastActivityEventIds).every(([id, eventIds]) =>
+        ASSESSMENT_SUBJECT_IDS.includes(id) && isActivityEventIds(eventIds))) return false;
 
   if (record.simulationPhase === 'uninitialized' || record.simulationPhase === 'interviewing') {
     return (record.interviewStartedAt === null) === (record.simulationPhase === 'uninitialized') &&
