@@ -87,6 +87,25 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "send_needs_tells",
+      "description": "Sends a selected companion its current Needs messages again right away, at the user’s request.",
+      "by": [
+        "user"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "kinId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kinId"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
   "grants": [

@@ -88,7 +88,7 @@ export async function startInterview(record, options) {
 
     if (saveProgress) await saveProgress(structuredClone(next));
     const lastError = next.diagnostics.lastError;
-    const result = await askNeeds(next, options, buildInterviewPrompt(requestedTraits));
+    const result = await askNeeds(next, options, buildInterviewPrompt(requestedTraits), 'interview');
     // Out of this run's budget: the next run asks, and nothing failed.
     if (isBudgetExhausted(result)) {
       next.diagnostics.lastError = lastError;
@@ -100,7 +100,9 @@ export async function startInterview(record, options) {
     }
     progress.failedAsks = 0;
     const answers = readInterviewAnswer(requestedTraits, result.askResponse);
-    if (Object.keys(answers).length === 0) recordDiagnostic(next, 'ask', timestamp, 'INVALID_INTERVIEW_RESPONSE');
+    if (Object.keys(answers).length === 0) {
+      recordDiagnostic(next, 'ask', timestamp, 'INVALID_INTERVIEW_RESPONSE', undefined, { stage: 'interview' });
+    }
     Object.assign(next.traitProfile, answers);
     countUnanswered(next, requestedTraits, answers);
   }

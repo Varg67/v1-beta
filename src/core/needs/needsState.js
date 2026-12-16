@@ -46,13 +46,27 @@ function isCount(value) {
 }
 
 const ERROR_CODE = /^[A-Z][A-Z_0-9]{0,63}$/u;
+// Where a companion's error happened: the Ask or the Tell operation that failed.
+export const DIAGNOSTIC_STAGES = Object.freeze(['interview', 'substance', 'polar', 'closed', 'tell', 'retract']);
+const TELL_KEY = /^needs\.[a-z]+(?:\.event)?$/u;
 
-export function recordDiagnostic(record, channel, recordedAt, code, fallbackCode) {
+// `where` names the stage that failed and, for a Tell, its key.
+export function recordDiagnostic(record, channel, recordedAt, code, fallbackCode, where = {}) {
   record.diagnostics.lastError = {
     channel,
     recordedAt,
     code: typeof code === 'string' && ERROR_CODE.test(code) ? code : fallbackCode,
+    ...(DIAGNOSTIC_STAGES.includes(where.stage) ? { stage: where.stage } : {}),
+    ...(typeof where.key === 'string' && TELL_KEY.test(where.key) ? { key: where.key } : {}),
   };
+}
+
+function isDiagnostic(lastError) {
+  return lastError === null || (isRecord(lastError) && ['ask', 'tell'].includes(lastError.channel) &&
+    Number.isFinite(parseTimestamp(lastError.recordedAt)) &&
+    typeof lastError.code === 'string' && ERROR_CODE.test(lastError.code) &&
+    (lastError.stage === undefined || DIAGNOSTIC_STAGES.includes(lastError.stage)) &&
+    (lastError.key === undefined || (typeof lastError.key === 'string' && TELL_KEY.test(lastError.key))));
 }
 
 // A run that finished a Kin's tick without recording a new error clears the stale one.
@@ -286,6 +300,16 @@ function validateInterviewProgress(record, version) {
     Number.isSafeInteger(count) && count >= 1 && count < INTERVIEW_MAX_TRAIT_ASKS);
 }
 
+// The Tells in place as the last Tick or "Send now" left them (needsCommunication.js):
+// optional, since records written before it have none.
+const TELL_PREVIEW_MAX_TELLS = 32;
+function isTellPreview(preview) {
+  return isRecord(preview) && Number.isFinite(parseTimestamp(preview.at)) && Array.isArray(preview.tells) &&
+    preview.tells.length <= TELL_PREVIEW_MAX_TELLS && preview.tells.every((tell) => isRecord(tell) &&
+      typeof tell.key === 'string' && /^needs\.[a-z]+(?:\.event)?$/u.test(tell.key) &&
+      typeof tell.text === 'string' && tell.text.length > 0 && tell.text.length <= 1000);
+}
+
 export function validateNeedsRecord(record) {
   return validateRecordVersion(record, NEEDS_SCHEMA_VERSION);
 }
@@ -307,6 +331,7 @@ function validateRecordVersion(record, version) {
   if (!validateInterviewProgress(record, version)) return false;
   if (version === NEEDS_SCHEMA_VERSION ? !validateSubstanceModule(record)
     : record.substanceModule !== undefined || record.substances !== undefined) return false;
+  if (record.tellPreview !== undefined && !isTellPreview(record.tellPreview)) return false;
   // Optional: records written before the field existed have no pending assessment.
   if (record.assessmentPendingSinceAt !== undefined && !isNullableTimestamp(record.assessmentPendingSinceAt)) return false;
   if (version === UPGRADABLE_SCHEMA_VERSION
@@ -318,9 +343,7 @@ function validateRecordVersion(record, version) {
   const { askCount, tellCount, lastError } = record.diagnostics;
   if (![askCount, tellCount, record.processedCycleCount, record.assessedCycleCount].every(isCount) ||
       record.assessedCycleCount > record.processedCycleCount ||
-      (lastError !== null && (!isRecord(lastError) || !['ask', 'tell'].includes(lastError.channel) ||
-        !Number.isFinite(parseTimestamp(lastError.recordedAt)) ||
-        typeof lastError.code !== 'string' || !ERROR_CODE.test(lastError.code)))) return false;
+      !isDiagnostic(lastError)) return false;
 
   if (!validateAssessment(record.lastAssessment) ||
       !Object.entries(record.lastActivityEventIds).every(([id, eventId]) =>
@@ -414,7 +437,7 @@ export function isBudgetExhausted(result) {
 // The GUIDE describes an Ask answer as one paragraph of about 1,900 characters
 // and advises asking for a compact form: every Needs template (needsPrompts.js)
 // asks for the JSON on one line.
-export async function askNeeds(record, { communication, kinId, now }, askQuestion) {
+export async function askNeeds(record, { communication, kinId, now }, askQuestion, stage) {
   let result;
   try {
     result = await communication.sendAsk({ kinId, askQuestion, responseFormat: 'json' });
@@ -423,7 +446,7 @@ export async function askNeeds(record, { communication, kinId, now }, askQuestio
   }
   if (result?.status !== 'skipped') record.diagnostics.askCount += 1;
   if (result?.status !== 'completed') {
-    recordDiagnostic(record, 'ask', now.toISOString(), result?.error?.code, 'COMMUNICATION_FAILED');
+    recordDiagnostic(record, 'ask', now.toISOString(), result?.error?.code, 'COMMUNICATION_FAILED', { stage });
   }
   return result;
 }
