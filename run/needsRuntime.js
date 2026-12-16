@@ -72,6 +72,53 @@ const NO_COMMUNICATION = Object.freeze({
   retractTell: rosterUnavailable,
 });
 
+// The Interview, the substance module and the hourly tick run separately and
+// each rewrites the whole Needs State. A run that wrote back the state it read
+// at its start would erase what another run saved in the meantime, such as
+// Interview answers. So each write reads the stored state again and changes
+// only the companions this run changed. A companion that another run changed
+// since this run last read or wrote it is left as stored, and reported as a
+// conflict. Storage offers no conditional write, so only the moment between
+// that read and the write stays open.
+export class NeedsStateConflict extends Error {}
+
+function createStateWriter({ readState, writeState }, snapshot) {
+  const known = new Map(Object.entries(snapshot.companions).map(([kinId, record]) => [kinId, JSON.stringify(record)]));
+  return async function commit(records, detached) {
+    const fresh = await loadState(readState);
+    const conflicts = [];
+    let changed = false;
+    for (const [kinId, record] of records) {
+      const stored = Object.hasOwn(fresh.companions, kinId) ? JSON.stringify(fresh.companions[kinId]) : undefined;
+      if (stored !== known.get(kinId)) {
+        conflicts.push(kinId);
+        continue;
+      }
+      fresh.companions[kinId] = record;
+      known.set(kinId, JSON.stringify(record));
+      changed = true;
+    }
+    if (detached) {
+      const merged = Object.assign(Object.create(null), fresh.detachedSinceAt);
+      for (const [kinId, at] of Object.entries(detached)) {
+        if (at === null) delete merged[kinId];
+        else merged[kinId] = at;
+      }
+      if (JSON.stringify(merged) !== JSON.stringify(Object.assign(Object.create(null), fresh.detachedSinceAt))) {
+        if (Object.keys(merged).length) fresh.detachedSinceAt = merged;
+        else delete fresh.detachedSinceAt;
+        changed = true;
+      }
+    }
+    if (changed) await writeState(fresh);
+    return conflicts;
+  };
+}
+
+async function commitOne(commit, kinId, record) {
+  if ((await commit([[kinId, record]])).length) throw new NeedsStateConflict();
+}
+
 export async function runNeedsInterview({ kinId, now, currentTime, listKins, readState, writeState, communication }) {
   if (!isValidKinId(kinId)) return needsFailure('A valid companion must be selected.');
   if (!isValidDate(now)) return needsFailure('Needs Interview time is invalid.');
@@ -85,10 +132,8 @@ export async function runNeedsInterview({ kinId, now, currentTime, listKins, rea
     if (record.simulationPhase === 'ready' || record.simulationPhase === 'simulating') {
       return { ok: true, status: 'skipped', summary: 'The Needs Interview is already complete.' };
     }
-    const saveProgress = async (progress) => {
-      state.companions[kinId] = progress;
-      await writeState(state);
-    };
+    const commit = createStateWriter({ readState, writeState }, state);
+    const saveProgress = (progress) => commitOne(commit, kinId, progress);
     const updated = await startInterview(record, { kinId, communication, now, currentTime, saveProgress });
     await saveProgress(updated);
     if (updated.simulationPhase === 'ready') {
@@ -106,7 +151,10 @@ export async function runNeedsInterview({ kinId, now, currentTime, listKins, rea
       ? `The companion did not answer the Needs Interview (${confirmed}). Valid progress was saved. Try again.`
       : `The 5-minute Needs Interview window ended with ${confirmed}. Valid progress was saved. ` +
         'Start the interview again to ask the remaining questions.');
-  } catch {
+  } catch (error) {
+    if (error instanceof NeedsStateConflict) {
+      return needsFailure('The companion record changed while the Needs Interview ran. Valid progress was saved. Try again.');
+    }
     return needsFailure('The Needs Interview could not be saved or resumed.');
   }
 }
@@ -145,15 +193,16 @@ export async function runSubstanceModule({ kinId, enabled, now, currentTime, tim
     }
     if (result === SUBSTANCE_MODULE_RESULT.INELIGIBLE) return needsFailure(SUBSTANCE_MODULE_SUMMARIES[result]);
     // The Ask was counted even when unanswered: keep its diagnostics.
+    const commit = createStateWriter({ readState, writeState }, state);
     state.companions[kinId] = result === SUBSTANCE_MODULE_RESULT.DISABLED
       ? prepareNeedsCommunication(updated, now, timeZone) : updated;
-    await writeState(state);
+    await commitOne(commit, kinId, state.companions[kinId]);
     if (result === SUBSTANCE_MODULE_RESULT.DISABLED) {
       try {
         const communicated = await communicateNeeds(updated, { kinId, now, timeZone, communication });
         if (JSON.stringify(communicated) !== JSON.stringify(state.companions[kinId])) {
           state.companions[kinId] = communicated;
-          await writeState(state);
+          await commitOne(commit, kinId, communicated);
         }
       } catch {
         // The next Tick retracts what is left.
@@ -162,7 +211,10 @@ export async function runSubstanceModule({ kinId, enabled, now, currentTime, tim
     return result === SUBSTANCE_MODULE_RESULT.ENABLED || result === SUBSTANCE_MODULE_RESULT.DISABLED
       ? { ok: true, status: 'completed', summary: SUBSTANCE_MODULE_SUMMARIES[result] }
       : needsFailure(SUBSTANCE_MODULE_SUMMARIES[result]);
-  } catch {
+  } catch (error) {
+    if (error instanceof NeedsStateConflict) {
+      return needsFailure('The companion record changed while the substance module was updated. Try again.');
+    }
     return needsFailure('The substance module could not be saved.');
   }
 }
@@ -204,7 +256,10 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
   }
   const rotation = ((Math.floor(Date.parse(tick.cycleEndsAt) / CYCLE_INTERVAL_MS) % ready.length) + ready.length) % ready.length;
   const ordered = ready.slice(rotation).concat(ready.slice(0, rotation));
+  const commit = createStateWriter({ readState, writeState }, state);
   const detachedSinceAt = state.detachedSinceAt ?? Object.create(null);
+  // Only the companions this tick attached or detached, merged into the stored list.
+  const detachmentChanges = Object.create(null);
   let detachmentChanged = false;
   const processed = [];
   for (const [kinId, record] of ordered) {
@@ -213,6 +268,7 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
       // A companion explicitly absent from the roster is suspended until it returns.
       if (!detached) {
         detachedSinceAt[kinId] = tick.cycleEndsAt;
+        detachmentChanges[kinId] = tick.cycleEndsAt;
         detachmentChanged = true;
       }
       continue;
@@ -229,6 +285,7 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
         processed.push([kinId, updated]);
         if (detached) {
           delete detachedSinceAt[kinId];
+          detachmentChanges[kinId] = null;
           detachmentChanged = true;
         }
         if (updated.diagnostics?.lastError?.recordedAt === now.toISOString()) partial = true;
@@ -237,11 +294,17 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
       partial = true;
     }
   }
-  if (Object.keys(detachedSinceAt).length) state.detachedSinceAt = detachedSinceAt;
-  else delete state.detachedSinceAt;
   if (processed.length || detachmentChanged) {
     try {
-      await writeState(state);
+      // A companion changed by another run meanwhile keeps what it stored; the
+      // next tick simulates it from its own `lastWindowEndAt`.
+      const conflicts = await commit(processed.map(([kinId]) => [kinId, state.companions[kinId]]), detachmentChanges);
+      if (conflicts.length) {
+        partial = true;
+        for (let index = processed.length - 1; index >= 0; index -= 1) {
+          if (conflicts.includes(processed[index][0])) processed.splice(index, 1);
+        }
+      }
     } catch {
       return needsFailure('Needs changes were not confirmed by storage.');
     }
@@ -251,7 +314,7 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
       : { ok: true, status: 'skipped', summary: '' };
   }
 
-  let diagnosticsChanged = false;
+  const communicated = [];
   if (attached) {
     for (const [kinId, record] of processed) {
       try {
@@ -259,7 +322,7 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
         // A Kin whose whole tick ran without a new error no longer shows an old one.
         clearStaleDiagnostic(updated, now.toISOString());
         if (JSON.stringify(updated) !== JSON.stringify(state.companions[kinId])) {
-          diagnosticsChanged = true;
+          communicated.push([kinId, updated]);
           state.companions[kinId] = updated;
           if (updated.diagnostics?.lastError?.recordedAt === now.toISOString()) partial = true;
         }
@@ -268,9 +331,9 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
       }
     }
   }
-  if (diagnosticsChanged) {
+  if (communicated.length) {
     try {
-      await writeState(state);
+      if ((await commit(communicated)).length) partial = true;
     } catch {
       partial = true;
     }
