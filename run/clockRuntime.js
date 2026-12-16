@@ -1,11 +1,16 @@
 import { advanceClock, ClockError, readClockState } from '../src/core/clockEngine.js';
 
+function isStartCommand(event) {
+  return event?.trigger === 'action' && event.action === 'clock_control' && event.input?.command === 'start';
+}
+
 export async function runClock(event, {
   now,
   timezone,
   readState: loadClockState,
   readLegacyState,
   writeState: saveClockState,
+  backupState,
   writeDiagnostics,
 }) {
   try {
@@ -21,7 +26,20 @@ export async function runClock(event, {
       throw new ClockError('read_failed', 'The Workshop could not read Clock State.');
     }
 
-    const currentState = readClockState(rawState, timezone, expectedVersion);
+    let currentState;
+    try {
+      currentState = readClockState(rawState, timezone, expectedVersion);
+    } catch (error) {
+      // A damaged Clock State is preserved, and Start is the person's way out:
+      // it keeps a copy of it and starts over from a stopped Clock.
+      if (!(error instanceof ClockError) || error.code !== 'invalid_state' || !isStartCommand(event) || !backupState) throw error;
+      try {
+        await backupState(rawState);
+      } catch {
+        throw new ClockError('write_failed', 'The damaged Clock State could not be copied before starting over.');
+      }
+      currentState = readClockState(null, timezone);
+    }
     const { state, summary } = advanceClock(currentState, event, now, timezone);
     try {
       await saveClockState(state);

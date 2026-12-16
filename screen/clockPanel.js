@@ -39,6 +39,10 @@
   let actionPending = false;
   let actionError = '';
   let readError = '';
+  // A Clock State that cannot be read can only be left by Start, which keeps a
+  // copy of it and starts over from a stopped Clock.
+  let stateCorrupted = false;
+  const CLOCK_STATE_INVALID_MESSAGE = 'The Clock State is invalid. The execution state could not be confirmed.';
   let diagnosticError = '';
   let lastError;
   let overdue = false;
@@ -79,7 +83,7 @@
 
   function parseClockState(body, isLegacy = false) {
     if (body === null) return { executionState: 'stopped' };
-    const invalidMessage = 'The Clock State is invalid. The execution state could not be confirmed.';
+    const invalidMessage = CLOCK_STATE_INVALID_MESSAGE;
     const record = JSON.parse(body);
     const value = isLegacy && record?.version === 1 ? {
       version: 2,
@@ -233,8 +237,9 @@
       ? showCycle(cycle, clock.nextTickAt) : confirmed ? 'No cycle expected' : '—';
     const busyElsewhere = otherActionBusy();
     const main = elements['primary-command'];
-    main.textContent = executionState ? PRIMARY_COMMANDS[executionState][1] : 'Start';
-    main.disabled = !confirmed || actionPending || busyElsewhere || !!refreshPromise;
+    main.textContent = stateCorrupted ? 'Reset and start' :
+      executionState ? PRIMARY_COMMANDS[executionState][1] : 'Start';
+    main.disabled = !(confirmed || stateCorrupted) || actionPending || busyElsewhere || !!refreshPromise;
     if (typeof main.setAttribute === 'function' && typeof main.removeAttribute === 'function') {
       if (actionPending) main.setAttribute('aria-busy', 'true');
       else main.removeAttribute('aria-busy');
@@ -264,6 +269,7 @@
         clock = value;
         connection = 'connected';
         readError = '';
+        stateCorrupted = false;
         const completedCycle = value?.lastCompletedCycleStartedAt ?? null;
         if (lastObservedCycle !== undefined && completedCycle && completedCycle !== lastObservedCycle) {
           workshopBridge.notifyCycleCompleted?.(completedCycle);
@@ -280,7 +286,9 @@
       })
       .catch(error => {
         connection = 'unavailable';
+        stateCorrupted = error instanceof SyntaxError || error?.message === CLOCK_STATE_INVALID_MESSAGE;
         readError = error instanceof SyntaxError ? 'The Clock State contains invalid data.' : error.message;
+        if (stateCorrupted) readError += ' Reset and start keeps a copy of it and starts the Clock over.';
       });
     const diagnostic = readCurrentRecord(DIAGNOSTICS_PATH, LEGACY_DIAGNOSTICS_PATH, parseClockDiagnostics)
       .then(value => {
@@ -301,7 +309,8 @@
   }
 
   async function control(command) {
-    if (actionPending || otherActionBusy() || refreshPromise || connection !== 'connected') return;
+    if (actionPending || otherActionBusy() || refreshPromise) return;
+    if (connection !== 'connected' && !(stateCorrupted && command === 'start')) return;
     actionPending = true;
     actionError = '';
     let summary = '';
@@ -323,7 +332,8 @@
   }
 
   elements['primary-command'].addEventListener('click', () => {
-    if (clock) control(PRIMARY_COMMANDS[clock.executionState][0]);
+    if (stateCorrupted) control('start');
+    else if (clock) control(PRIMARY_COMMANDS[clock.executionState][0]);
   });
   elements.stop.addEventListener('click', () => control('stop'));
   elements.refresh.addEventListener('click', () => {
