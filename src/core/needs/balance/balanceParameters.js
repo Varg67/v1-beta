@@ -404,7 +404,13 @@ export function resolveTemporalRate(needId, traitProfile = NEUTRAL_TRAIT_PROFILE
       return readTrait(traitProfile, 'sleepQuality') === 'good' ? gain * GOOD_SLEEP_GAIN_FACTOR : gain;
     }
     case 'health': return 0;
-    case 'satiety': return APPETITE_RATES[readTrait(traitProfile, 'appetite')][sleepState] ?? 0;
+    case 'satiety': {
+      const rates = APPETITE_RATES[readTrait(traitProfile, 'appetite')];
+      if (sleepState !== 'unknown') return rates[sleepState];
+      // Without a confirmed Sleep State, the daily average (as Hydration and Bladder).
+      const hours = readTrait(traitProfile, 'sleepRequirementHours');
+      return (rates.awake * (DAY_HOURS - hours) + rates.sleeping * hours) / DAY_HOURS;
+    }
     case 'hydration': {
       const loss = FLUID_NEED_DAILY_LOSS[readTrait(traitProfile, 'fluidNeed')];
       if (sleepState === 'unknown') return -loss / DAY_HOURS;
@@ -415,10 +421,11 @@ export function resolveTemporalRate(needId, traitProfile = NEUTRAL_TRAIT_PROFILE
     }
     case 'bladder': {
       const hours = readTrait(traitProfile, 'sleepRequirementHours');
-      if (sleepState === 'unknown') return 0;
+      const dailyFill = DAILY_URINE_ML[readTrait(traitProfile, 'fluidNeed')] * 100 /
+        BLADDER_CAPACITY_ML[readTrait(traitProfile, 'bladderCapacity')];
+      if (sleepState === 'unknown') return dailyFill / DAY_HOURS;
       const adjustedHours = BLADDER_AWAKE_SLEEP_RATIO * (DAY_HOURS - hours) + hours;
-      const sleepRate = DAILY_URINE_ML[readTrait(traitProfile, 'fluidNeed')] * 100 /
-        (BLADDER_CAPACITY_ML[readTrait(traitProfile, 'bladderCapacity')] * adjustedHours);
+      const sleepRate = dailyFill / adjustedHours;
       return sleepState === 'sleeping' ? sleepRate : BLADDER_AWAKE_SLEEP_RATIO * sleepRate;
     }
     case 'desire': {

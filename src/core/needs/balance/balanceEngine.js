@@ -33,11 +33,28 @@ function emptyExposure() {
   return Object.fromEntries(DEPRIVATION_NEED_IDS.map((id) => [id, 0]));
 }
 
+export function isCriticalExposure(exposure) {
+  return isPlainObject(exposure) && Object.keys(exposure).length === DEPRIVATION_NEED_IDS.length &&
+    DEPRIVATION_NEED_IDS.every((id) => Number.isFinite(exposure[id]) && exposure[id] >= 0);
+}
+
+export function isIntakeHistory(history) {
+  return Array.isArray(history) && history.length <= MAX_INTAKE_HISTORY_EVENTS && history.every((entry) =>
+    isPlainObject(entry) && Object.keys(entry).length === 2 && Number.isFinite(parseBalanceTimestamp(entry.occurredAt)) &&
+    Number.isFinite(entry.volumeMl) && entry.volumeMl > 0 && entry.volumeMl <= Number.MAX_SAFE_INTEGER);
+}
+
+// `criticalExposureHours`, `intakeHistory` and `fluidIntakeCoverageStartedAt`
+// carry the deprivation grace and the fluid intake of the last day across a
+// replay that starts later than they began (a folded Needs Journal).
 export function createBalanceState({
   values = {}, sleepState = 'unknown', traitProfile = NEUTRAL_TRAIT_PROFILE, conditions = createConditions(),
+  criticalExposureHours = emptyExposure(), intakeHistory = [], fluidIntakeCoverageStartedAt = null,
 } = {}) {
   if (!isPlainObject(values) || Object.keys(values).some((id) => !NEED_IDS.includes(id)) ||
-      !Object.values(values).every(isNeedValue) || !SLEEP_STATES.includes(sleepState) || !isValidConditions(conditions)) {
+      !Object.values(values).every(isNeedValue) || !SLEEP_STATES.includes(sleepState) || !isValidConditions(conditions) ||
+      !isCriticalExposure(criticalExposureHours) || !isIntakeHistory(intakeHistory) ||
+      !isOptionalTimestamp(fluidIntakeCoverageStartedAt)) {
     throw new TypeError('Invalid initial Balance State.');
   }
   const traits = resolveTraitProfile(traitProfile);
@@ -46,8 +63,8 @@ export function createBalanceState({
     balanceVersion: BALANCE_VERSION,
     values: { ...DEFAULT_BALANCE_VALUES, desire: initialDesire, ...values },
     sleepState, sleepStartedAt: null, sleepEndedAt: null, lastWindowEndAt: null,
-    criticalExposureHours: emptyExposure(),
-    intakeHistory: [], fluidIntakeCoverageStartedAt: null,
+    criticalExposureHours: { ...criticalExposureHours },
+    intakeHistory: intakeHistory.map((entry) => ({ ...entry })), fluidIntakeCoverageStartedAt,
     conditions: cloneConditions(conditions),
   };
 }
@@ -58,16 +75,10 @@ export function isValidBalanceState(state) {
       !NEED_IDS.every((id) => Object.hasOwn(state.values, id) && isNeedValue(state.values[id])) ||
       !SLEEP_STATES.includes(state.sleepState) ||
       ![state.sleepStartedAt, state.sleepEndedAt, state.lastWindowEndAt, state.fluidIntakeCoverageStartedAt].every(isOptionalTimestamp) ||
-      !isPlainObject(state.criticalExposureHours) || Object.keys(state.criticalExposureHours).length !== DEPRIVATION_NEED_IDS.length ||
-      !DEPRIVATION_NEED_IDS.every((id) => Number.isFinite(state.criticalExposureHours[id]) && state.criticalExposureHours[id] >= 0) ||
-      !Array.isArray(state.intakeHistory) || state.intakeHistory.length > MAX_INTAKE_HISTORY_EVENTS ||
+      !isCriticalExposure(state.criticalExposureHours) || !isIntakeHistory(state.intakeHistory) ||
       !isValidConditions(state.conditions)) return false;
-  if (state.sleepState !== 'sleeping' &&
-      (state.conditions.sleepStartedAt !== null || state.conditions.sleepGain > 0 || state.conditions.sleepStartEstimated)) {
-    return false;
-  }
-  return state.intakeHistory.every((entry) => isPlainObject(entry) && Number.isFinite(parseBalanceTimestamp(entry.occurredAt)) &&
-    Number.isFinite(entry.volumeMl) && entry.volumeMl > 0 && entry.volumeMl <= Number.MAX_SAFE_INTEGER);
+  return state.sleepState === 'sleeping' ||
+    (state.conditions.sleepStartedAt === null && !(state.conditions.sleepGain > 0) && !state.conditions.sleepStartEstimated);
 }
 
 function iso(timestamp) {

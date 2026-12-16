@@ -283,10 +283,6 @@ function pendingAbsorbing(conditions, atMs) {
 
 // Falling asleep at `drunk` or above (including alcohol still absorbing) impairs the episode (P34).
 export function noteFallingAsleep(conditions, atMs, traits) {
-  if (traits === undefined && typeof atMs === 'object' && atMs !== null) {
-    traits = atMs;
-    atMs = Date.parse(conditions.substancesAt);
-  }
   const pending = Number.isFinite(atMs) ? pendingAbsorbing(conditions, atMs) : 0;
   conditions.sleepImpaired = conditions.substancesOn &&
     resolveLevelIndex('alcohol', conditions.alcoholUnits + pending, traits) >= levelIndexOf('alcohol', ALCOHOL_DRUNK_LEVEL);
