@@ -119,16 +119,36 @@ async function commitOne(commit, kinId, record) {
   if ((await commit([[kinId, record]])).length) throw new NeedsStateConflict();
 }
 
-export async function runNeedsInterview({ kinId, now, currentTime, listKins, readState, writeState, communication }) {
+// The Interview is the person's way out of a damaged Needs State: a file that
+// cannot be read is copied aside and replaced by an empty Needs State.
+async function loadStateForInterview({ readState, writeState, backupState }) {
+  try {
+    return await loadState(readState);
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && error?.message !== 'Invalid Needs State.') throw error;
+    const rawState = await readState();
+    if (!backupState) throw error;
+    await backupState(rawState);
+    await writeState({ version: 1, companions: {} });
+    return loadState(readState);
+  }
+}
+
+export async function runNeedsInterview({ kinId, now, currentTime, listKins, readState, writeState, backupState, communication }) {
   if (!isValidKinId(kinId)) return needsFailure('A valid companion must be selected.');
   if (!isValidDate(now)) return needsFailure('Needs Interview time is invalid.');
   try {
     if (!await isKinAttached(listKins, kinId)) return needsFailure('The companion is not attached to this app.');
-    const state = await loadState(readState);
+    const state = await loadStateForInterview({ readState, writeState, backupState });
     const stored = Object.hasOwn(state.companions, kinId) ? state.companions[kinId] : undefined;
     // A record from an earlier schema version is replaced by a new Interview.
-    const record = stored === undefined || isOutdatedNeedsRecord(stored) ? createNeedsRecord() : stored;
-    if (!validateNeedsRecord(record)) return needsFailure('The stored companion record is invalid.');
+    let record = stored === undefined || isOutdatedNeedsRecord(stored) ? createNeedsRecord() : stored;
+    if (!validateNeedsRecord(record)) {
+      // An invalid record is copied aside, and the Interview starts over.
+      if (!backupState) return needsFailure('The stored companion record is invalid.');
+      await backupState(JSON.stringify({ kinId, savedAt: now.toISOString(), record: stored }));
+      record = createNeedsRecord();
+    }
     if (record.simulationPhase === 'ready' || record.simulationPhase === 'simulating') {
       return { ok: true, status: 'skipped', summary: 'The Needs Interview is already complete.' };
     }

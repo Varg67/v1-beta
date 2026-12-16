@@ -12,6 +12,9 @@ import { NEEDS_SKIP_REASON } from '../src/core/needs/needsDefinitions.js';
 const CLOCK_STATE_PATH = 'clock-state.json';
 const LEGACY_CLOCK_STATE_PATH = 'clock.json';
 const CLOCK_DIAGNOSTICS_PATH = 'clock-diagnostics.json';
+// Where a damaged state is kept when the person starts over from the Screen.
+const CLOCK_STATE_BACKUP_PATH = 'clock-state.corrupt.json';
+const NEEDS_STATE_BACKUP_PATH = 'needs-state.corrupt.json';
 const MAX_CLI_OUTPUT = 64 * 1024;
 const MAX_NEEDS_STATE_BYTES = 1024 * 1024;
 // The hourly tick may run several Asks and Tells across Kins and still has to
@@ -21,11 +24,12 @@ const NEEDS_COMMUNICATION_DEADLINE_MS = 32_000;
 const NEEDS_CALL_TIMEOUT_MS = 8_000;
 // An Interview or substance Ask waits for a JSON reply with a key per trait,
 // which the companion may take longer than 8s to write. The user actions give
-// each Ask more time and still leave ~10s of the 1m run for saving progress and
-// ending. The Interview asks small batches and starts another only while one
-// more Ask fits the deadline: the rest wait for the next run of its 5-minute
-// window.
-const NEEDS_ACTION_COMMUNICATION_DEADLINE_MS = 50_000;
+// each Ask more time and still leave ~20s of the 1m run for saving progress and
+// ending: a read and a write of the state (each up to 5s, a throttled write
+// once more after its Retry-After) and `kin end`. The Interview asks small
+// batches and starts another only while one more Ask fits the deadline: the
+// rest wait for the next run of its 5-minute window.
+const NEEDS_ACTION_COMMUNICATION_DEADLINE_MS = 40_000;
 const NEEDS_ASK_TIMEOUT_MS = 25_000;
 const MAX_END_SUMMARY_CHARS = 4000;
 
@@ -160,8 +164,11 @@ async function readOptionalFile(path, maxOutputBytes) {
 }
 
 async function persist(path, value, maxBytes = Infinity) {
+  await persistText(path, JSON.stringify(value), maxBytes);
+}
+
+async function persistText(path, body, maxBytes = Infinity) {
   const args = ['files', 'put', path];
-  const body = JSON.stringify(value);
   if (Buffer.byteLength(body) > maxBytes) throw new Error('The state exceeds the local storage limit.');
   try {
     await kin(args, body);
@@ -218,6 +225,7 @@ function createNeedsDependencies({
     listKins,
     readState: () => readOptionalFile(NEEDS_STATE_PATH, MAX_NEEDS_STATE_BYTES),
     writeState: (state) => persist(NEEDS_STATE_PATH, state, MAX_NEEDS_STATE_BYTES),
+    backupState: (text) => persistText(NEEDS_STATE_BACKUP_PATH, text, MAX_NEEDS_STATE_BYTES),
     communication: {
       sendAsk: limit(askCommunication.sendAsk, askTimeoutMs),
       sendTell: limit(tellCommunication.sendTell, NEEDS_CALL_TIMEOUT_MS),
@@ -255,12 +263,17 @@ async function runApp() {
     });
   }
 
+  // Only the Clock's own action reaches the Clock: another one is not its error.
+  if (event.trigger === 'action' && event.action !== 'clock_control') {
+    return { ok: false, status: 'failed', summary: 'Unknown action.' };
+  }
   const result = await runClock(event, {
     now,
     timezone,
     readState: () => readOptionalFile(CLOCK_STATE_PATH),
     readLegacyState: () => readOptionalFile(LEGACY_CLOCK_STATE_PATH),
     writeState: (state) => persist(CLOCK_STATE_PATH, state),
+    backupState: (text) => persistText(CLOCK_STATE_BACKUP_PATH, text),
     writeDiagnostics: (diagnostic) => persist(CLOCK_DIAGNOSTICS_PATH, diagnostic),
   });
   if (!result.tick) return result;

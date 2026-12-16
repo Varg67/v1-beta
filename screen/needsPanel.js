@@ -94,6 +94,9 @@
   let roster = [];
   let companions = {};
   let readFailure = '';
+  // A Needs State that cannot be read, or an invalid companion record, can only
+  // be left by the Interview, which keeps a copy and starts over.
+  let stateCorrupt = false;
   let rosterFailure = '';
   let interviewFailure = '';
   let interviewClickedMs = NaN;
@@ -294,14 +297,15 @@
     fields.companion.disabled = busy || substanceBusy || actionBusy || !roster.length;
     // While this Screen interviews, the button stays focusable (aria-disabled)
     // so keyboard focus is not dropped; the click handler ignores it.
-    fields.interview.disabled = !busy && (substanceBusy || actionBusy || !stateKnown || !knownCompanion ||
-      stateBlocked || rosterBlocked || invalidRecord || complete);
+    const resetMode = !busy && (stateCorrupt || invalidRecord);
+    fields.interview.disabled = !busy && (substanceBusy || actionBusy || !knownCompanion || rosterBlocked ||
+      (!resetMode && (!stateKnown || stateBlocked || complete)));
     if (busy) fields.interview.setAttribute('aria-disabled', 'true');
     else fields.interview.removeAttribute('aria-disabled');
     setBusyAttribute(fields.interview, busy);
-    fields.interview.hidden = complete;
+    fields.interview.hidden = complete && !resetMode;
     fields.refresh.disabled = busy || substanceBusy || actionBusy || !!rosterRequest || !!stateRequest;
-    const buttonLabel = busy ? 'Interviewing…' : phase === 'interviewing' ? 'Resume interview' : 'Start interview';
+    const buttonLabel = busy ? 'Interviewing…' : resetMode ? 'Reset and restart interview' : phase === 'interviewing' ? 'Resume interview' : 'Start interview';
     if (fields.interview.textContent !== buttonLabel) fields.interview.textContent = buttonLabel;
     const pendingSinceMs = complete ? parseIsoTimestamp(record?.assessmentPendingSinceAt) : NaN;
     // Mirrors NEEDS_UNCONFIRMED_FREEZE_AFTER_HOURS: past it, the Needs stop changing.
@@ -310,7 +314,9 @@
       ? 'Assessments have been unconfirmed for over 12 hours. Needs are paused until the companion can be assessed.'
       : 'Recent assessments could not be confirmed. Needs may be outdated.');
     const warning = [rosterFailure, stateBlocked && readFailure, interviewFailure,
-      invalidRecord && 'The stored companion record is invalid.', assessmentWarning].filter(Boolean).join(' ');
+      invalidRecord && 'The stored companion record is invalid.',
+      resetMode && 'Reset and restart interview keeps a copy of the damaged data and asks the companion again.',
+      assessmentWarning].filter(Boolean).join(' ');
     if (fields.warning.textContent !== warning) fields.warning.textContent = warning;
     fields.warning.hidden = !warning;
 
@@ -451,10 +457,12 @@
       }
       companions = state.companions;
       stateKnown = true;
+      stateCorrupt = false;
       readFailure = '';
       return true;
-    }).catch(() => {
-      readFailure = 'Saved Needs State could not be verified.';
+    }).catch((error) => {
+      stateCorrupt = error instanceof SyntaxError || error?.message === 'Invalid state.';
+      readFailure = stateCorrupt ? 'Saved Needs State is damaged.' : 'Saved Needs State could not be verified.';
       return false;
     }).finally(() => {
       stateRequest = undefined;
