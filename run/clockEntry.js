@@ -14,8 +14,17 @@ const LEGACY_CLOCK_STATE_PATH = 'clock.json';
 const CLOCK_DIAGNOSTICS_PATH = 'clock-diagnostics.json';
 const MAX_CLI_OUTPUT = 64 * 1024;
 const MAX_NEEDS_STATE_BYTES = 1024 * 1024;
+// The hourly tick may run several Asks and Tells across Kins and still has to
+// save the Needs State and end the run within the 1m run timeout: it keeps the
+// short per-call cap and the tighter communication deadline.
 const NEEDS_COMMUNICATION_DEADLINE_MS = 32_000;
 const NEEDS_CALL_TIMEOUT_MS = 8_000;
+// The first Interview Ask covers every trait in one prompt and waits for a
+// JSON reply with a key per trait, which the companion takes longer than 8s to
+// write. The user actions make at most two Asks, so they can give each one more
+// time and still leave ~10s of the 1m run for saving progress and ending.
+const NEEDS_ACTION_COMMUNICATION_DEADLINE_MS = 50_000;
+const NEEDS_ASK_TIMEOUT_MS = 25_000;
 const MAX_END_SUMMARY_CHARS = 4000;
 
 function isPlainObject(value) {
@@ -183,11 +192,22 @@ try {
 } catch {
   event = null;
 }
-function createNeedsDependencies() {
-  const workshopClient = createWorkshopClient({ timeoutMs: NEEDS_CALL_TIMEOUT_MS });
-  const communication = createCommunicationRuntime({ workshopClient, grants: manifest.grants });
-  function limit(method) {
-    return (...args) => performance.now() - runtimeStartedAt + NEEDS_CALL_TIMEOUT_MS <= NEEDS_COMMUNICATION_DEADLINE_MS
+function createNeedsDependencies({
+  askTimeoutMs = NEEDS_CALL_TIMEOUT_MS,
+  deadlineMs = NEEDS_COMMUNICATION_DEADLINE_MS,
+} = {}) {
+  // Tells and retracts keep the short cap even when Asks get more time, so a
+  // stuck Tell cannot eat the budget the run needs to save and end.
+  const askCommunication = createCommunicationRuntime({
+    workshopClient: createWorkshopClient({ timeoutMs: askTimeoutMs }), grants: manifest.grants,
+  });
+  const tellCommunication = askTimeoutMs === NEEDS_CALL_TIMEOUT_MS ? askCommunication : createCommunicationRuntime({
+    workshopClient: createWorkshopClient({ timeoutMs: NEEDS_CALL_TIMEOUT_MS }), grants: manifest.grants,
+  });
+  // A call starts only if it can time out before the deadline, so each one is
+  // checked against its own cap.
+  function limit(method, timeoutMs) {
+    return (...args) => performance.now() - runtimeStartedAt + timeoutMs <= deadlineMs
       ? method(...args)
       : Promise.resolve({ status: 'skipped', error: { code: NEEDS_SKIP_REASON.RUN_BUDGET_EXHAUSTED } });
   }
@@ -197,12 +217,16 @@ function createNeedsDependencies() {
     readState: () => readOptionalFile(NEEDS_STATE_PATH, MAX_NEEDS_STATE_BYTES),
     writeState: (state) => persist(NEEDS_STATE_PATH, state, MAX_NEEDS_STATE_BYTES),
     communication: {
-      sendAsk: limit(communication.sendAsk),
-      sendTell: limit(communication.sendTell),
-      retractTell: limit(communication.retractTell),
+      sendAsk: limit(askCommunication.sendAsk, askTimeoutMs),
+      sendTell: limit(tellCommunication.sendTell, NEEDS_CALL_TIMEOUT_MS),
+      retractTell: limit(tellCommunication.retractTell, NEEDS_CALL_TIMEOUT_MS),
     },
   };
 }
+
+const NEEDS_ACTION_TIMING = Object.freeze({
+  askTimeoutMs: NEEDS_ASK_TIMEOUT_MS, deadlineMs: NEEDS_ACTION_COMMUNICATION_DEADLINE_MS,
+});
 
 async function runApp() {
   if (!isPlainObject(event)) {
@@ -215,7 +239,7 @@ async function runApp() {
     const isInterviewInput = isPlainObject(input) && Object.hasOwn(input, 'kinId') &&
       Object.keys(input).every((key) => key === 'kinId' || key === 'kin');
     const kinId = isInterviewInput ? input.kinId : null;
-    return runNeedsInterview({ kinId, currentTime: () => new Date(), ...createNeedsDependencies() });
+    return runNeedsInterview({ kinId, currentTime: () => new Date(), ...createNeedsDependencies(NEEDS_ACTION_TIMING) });
   }
   if (event.trigger === 'action' && event.action === 'set_substance_module') {
     const input = event.input;
@@ -225,7 +249,7 @@ async function runApp() {
     }
     return runSubstanceModule({
       kinId: input.kinId, enabled: input.enabled,
-      currentTime: () => new Date(), timeZone: timezone, ...createNeedsDependencies(),
+      currentTime: () => new Date(), timeZone: timezone, ...createNeedsDependencies(NEEDS_ACTION_TIMING),
     });
   }
 
