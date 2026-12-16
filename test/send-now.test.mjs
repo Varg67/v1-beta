@@ -153,3 +153,62 @@ test('the Screen and kin.json know the Send now action', () => {
   const entry = readFileSync(new URL('../run/clockEntry.js', import.meta.url), 'utf8');
   assert.match(entry, /event\.action === 'send_needs_tells'/u);
 });
+
+test('Send now never brings back a Tell that ended: an expired once-per-change warning or a finished event', async () => {
+  const record = createRecord();
+  setValue(record, 'desire', 70);
+  Object.assign(record.needs.desire, {
+    lastCommunicatedTellId: 'elevated', lastCommunicatedAt: START, tellExpiresAt: new Date(START_MS + HOUR_MS).toISOString(),
+  });
+  // Groggy ran until +10 minutes; its Tell, rounded to a whole hour, is in place until +1 hour.
+  record.conditions.groggyUntilAt = new Date(START_MS + 10 * 60_000).toISOString();
+  record.needs.energy.event = {
+    lastCommunicatedTellId: 'groggy', lastCommunicatedAt: START, tellExpiresAt: new Date(START_MS + HOUR_MS).toISOString(),
+    communicationPending: false, tellOutcomeUnknown: false,
+  };
+  assert.ok(validateNeedsRecord(record));
+  const now = new Date(START_MS + 2 * HOUR_MS - 10 * 60_000);
+  const communication = createCommunication();
+  const late = structuredClone(record);
+  late.needs.energy.event.tellExpiresAt = new Date(now.getTime() + 60_000).toISOString();
+  late.lastWindowEndAt = new Date(START_MS + HOUR_MS).toISOString();
+  late.lastCycleId = late.lastWindowEndAt;
+  const result = await runSendNeedsTells({ kinId: KIN_ID, now, timeZone: 'UTC', ...deps(late, communication) });
+  // The ended event is only retracted, never told again.
+  assert.deepEqual(communication.calls.filter(({ op }) => op === 'send'), []);
+  assert.equal(result.ok, true);
+  assert.deepEqual(resolveTellPreview(late, now, 'UTC').tells.map(({ key }) => key), []);
+});
+
+test('a retraction not confirmed keeps its message in the preview', async () => {
+  const record = createRecord();
+  setValue(record, 'energy', 5);
+  const ticked = await tickOnce(record, START_MS);
+  setValue(ticked, 'energy', 95);
+  const now = new Date(START_MS + HOUR_MS);
+  const failing = {
+    sendTell: async () => ({ status: 'completed' }),
+    retractTell: async () => ({ status: 'unknown', error: { code: 'TIMEOUT' } }),
+  };
+  const next = await communicateNeeds(prepareNeedsCommunication(ticked, now, 'UTC'),
+    { kinId: KIN_ID, communication: failing, now, timeZone: 'UTC' });
+  assert.equal(next.needs.energy.tellOutcomeUnknown, true);
+  assert.deepEqual(next.tellPreview.tells.map(({ key }) => key), ['needs.energy']);
+});
+
+test('Send now tells how many went out before the run ran out of time', async () => {
+  const record = createRecord();
+  setValue(record, 'energy', 5);
+  setValue(record, 'satiety', 30);
+  const ticked = await tickOnce(record, START_MS);
+  let sends = 0;
+  const communication = {
+    sendTell: async () => (sends++ === 0 ? { status: 'completed' }
+      : { status: 'skipped', error: { code: 'RUN_BUDGET_EXHAUSTED' } }),
+    retractTell: async () => ({ status: 'completed' }),
+  };
+  const result = await runSendNeedsTells({ kinId: KIN_ID, now: new Date(START_MS + 60_000), timeZone: 'UTC',
+    ...deps(ticked, communication) });
+  assert.equal(result.ok, false);
+  assert.equal(result.summary, 'Sent 1 before the run ran out of time. The next hourly update sends the rest.');
+});

@@ -258,17 +258,21 @@ export async function runSendNeedsTells({ kinId, now, timeZone, listKins, readSt
     const commit = createStateWriter({ readState, writeState }, state);
     state.companions[kinId] = prepareNeedsCommunication(record, now, timeZone, { resend: true });
     await commitOne(commit, kinId, state.companions[kinId]);
-    const sends = state.companions[kinId].tellPreview?.tells.length ?? 0;
     const communicated = await communicateNeeds(record, { kinId, now, timeZone, communication, resend: true });
     if (JSON.stringify(communicated) !== JSON.stringify(state.companions[kinId])) {
       state.companions[kinId] = communicated;
       await commitOne(commit, kinId, communicated);
     }
-    const failed = communicated.diagnostics?.lastError?.recordedAt === now.toISOString() &&
-      communicated.diagnostics.lastError.channel === 'tell';
-    if (failed) return needsFailure('Some messages could not be confirmed. The next hourly update tries again.');
-    if (!sends) return { ok: true, status: 'skipped', summary: 'Nothing to send: no message is in place now.' };
-    return { ok: true, status: 'completed', summary: `Sent ${sends} message${sends === 1 ? '' : 's'} now.` };
+    // Completed Tell operations of this run: sends, and retractions left from an earlier run.
+    const done = communicated.diagnostics.tellCount - record.diagnostics.tellCount;
+    const error = communicated.diagnostics?.lastError;
+    if (error?.recordedAt === now.toISOString() && error.channel === 'tell') {
+      return needsFailure(error.code === NEEDS_SKIP_REASON.RUN_BUDGET_EXHAUSTED
+        ? `Sent ${done} before the run ran out of time. The next hourly update sends the rest.`
+        : 'Some messages could not be confirmed. The next hourly update tries again.');
+    }
+    if (!done) return { ok: true, status: 'skipped', summary: 'Nothing to send: no message is in place now.' };
+    return { ok: true, status: 'completed', summary: `Sent ${done} message${done === 1 ? '' : 's'} now.` };
   } catch (error) {
     if (error instanceof NeedsStateConflict) {
       return needsFailure('The companion record changed while sending. Try again.');

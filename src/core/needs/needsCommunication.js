@@ -96,8 +96,11 @@ function chooseTellOperation(subject, record, context) {
     // An Event Tell is sent again only when a new event extends its end past the
     // Tell in place: replaying the journal never repeats it.
     const extended = choice.untilAt !== undefined && !(expiresAtMs >= parseTimestamp(choice.untilAt));
-    // Sending now (the person's "Send now") tells again every Tell in place.
-    return changed || renew || extended || need.communicationPending || context.resend ? { operation: 'send', choice } : null;
+    // Sending now (the person's "Send now") tells again a Tell still in place:
+    // never one that has ended, nor a warning told once per change that expired.
+    const running = choice.untilAt === undefined || parseTimestamp(choice.untilAt) > context.currentTimeMs;
+    const resend = context.resend && !changed && running && expiresAtMs > context.currentTimeMs;
+    return changed || renew || extended || need.communicationPending || resend ? { operation: 'send', choice } : null;
   }
   return stopTellOperation(need, context.currentTimeMs);
 }
@@ -154,7 +157,7 @@ function ensureEventStates(record) {
 // severe, and retractions come after them, so a run budget that runs out
 // leaves the least severe for the next run. Equal ranks keep the Need order.
 // `timeZone` is the run's: it places the chronotype windows.
-function planTellOperations(record, currentTimeMs, timeZone, { resend = false } = {}) {
+function buildTellContext(record, currentTimeMs, timeZone, resend = false) {
   const values = Object.fromEntries(NEED_IDS.map((id) => [id, record.needs[id].currentValue]));
   const windowEndMs = parseTimestamp(record.lastWindowEndAt);
   const eventReferenceMs = Number.isFinite(windowEndMs) && windowEndMs <= currentTimeMs &&
@@ -178,6 +181,11 @@ function planTellOperations(record, currentTimeMs, timeZone, { resend = false } 
     healthWarned: isWarningTellId('health', record.needs.health.lastCommunicatedTellId),
     asleep: record.sleepState === 'sleeping',
   });
+  return context;
+}
+
+function planTellOperations(record, currentTimeMs, timeZone, { resend = false } = {}) {
+  const context = buildTellContext(record, currentTimeMs, timeZone, resend);
   const operations = TELL_SUBJECTS.flatMap((subject) => {
     const planned = chooseTellOperation(subject, record, context);
     return planned === null ? [] : [{ id: subject.id, channel: subject.channel, ...planned }];
@@ -229,14 +237,26 @@ function clearTell(need) {
   need.tellOutcomeUnknown = false;
 }
 
-// The Tells the companion is told now, as a Tick or "Send now" leaves them:
-// the key and the exact text of each, most severe first. The Screen shows them
-// without calling the companion.
+// The Tells that may be in place with the companion now: each key whose last
+// Tell has not expired, a retraction not yet confirmed included, with its
+// exact text, most severe first. The Screen shows them without calling the
+// companion, and "Send now" tells these again.
 export function resolveTellPreview(record, now, timeZone) {
-  const tells = planTellOperations(record, now.getTime(), timeZone, { resend: true })
-    .filter(({ operation }) => operation === 'send')
-    .map(({ id, channel, choice }) => ({ key: resolveTellKey({ id, channel }), text: choice.text }));
-  return { at: now.toISOString(), tells };
+  const currentTimeMs = now.getTime();
+  const context = buildTellContext(record, currentTimeMs, timeZone);
+  const tells = TELL_SUBJECTS.flatMap((subject) => {
+    const state = tellState(record, subject);
+    const tellId = state.lastCommunicatedTellId;
+    const expiresAtMs = parseTimestamp(state.tellExpiresAt);
+    if (tellId === null || expiresAtMs <= currentTimeMs) return [];
+    const told = describeTell(subject.id, tellId, { ...context, need: bandState(record, subject.id) });
+    // An Event Tell whose event has ended is not shown, nor told again.
+    if (told === null || (told.untilAt !== undefined && parseTimestamp(told.untilAt) <= currentTimeMs)) return [];
+    return [{ subject, tellId, text: told.text }];
+  });
+  tells.sort((first, second) => resolveTellSeverity(second.subject.id, second.tellId) -
+    resolveTellSeverity(first.subject.id, first.tellId));
+  return { at: now.toISOString(), tells: tells.map(({ subject, text }) => ({ key: resolveTellKey(subject), text })) };
 }
 
 function withTellPreview(record, now, timeZone) {

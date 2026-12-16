@@ -420,11 +420,16 @@
         (Number.isFinite(at) ? ` · as of ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '');
     if (tellsFields.status.textContent !== status) tellsFields.status.textContent = status;
     tellsFields.preview.disabled = !simulating || !preview;
-    tellsFields.preview.setAttribute('aria-expanded', String(tellsOpen && !tellsFields.preview.disabled));
-    tellsFields.preview.textContent = tellsOpen ? 'Hide preview' : 'Preview';
-    tellsFields.send.disabled = !simulating || !usable || busy || substanceBusy || tellsBusy || otherActionBusy();
+    const open = tellsOpen && !tellsFields.preview.disabled;
+    tellsFields.preview.setAttribute('aria-expanded', String(open));
+    tellsFields.preview.textContent = open ? 'Hide preview' : 'Preview';
+    // While sending, the button stays focusable (aria-disabled) so keyboard
+    // focus is not dropped; the click handler ignores it.
+    tellsFields.send.disabled = !tellsBusy && (!simulating || !usable || busy || substanceBusy || otherActionBusy());
+    if (tellsBusy) tellsFields.send.setAttribute('aria-disabled', 'true');
+    else tellsFields.send.removeAttribute('aria-disabled');
     setBusyAttribute(tellsFields.send, tellsBusy);
-    tellsFields.list.hidden = !tellsOpen || tellsFields.preview.disabled;
+    tellsFields.list.hidden = !open;
     const rows = tells.length ? tells.map(({ key, text }) => {
       const row = document.createElement('li');
       const name = document.createElement('span');
@@ -690,12 +695,15 @@
     substanceFailure = '';
     tellsFailure = '';
     tellsResult = '';
+    tellsOpen = false;
     render();
   });
   fields.refresh.addEventListener('click', () => {
     if (busy || substanceBusy || tellsBusy || otherActionBusy() || fields.refresh.disabled) return;
     interviewFailure = '';
     substanceFailure = '';
+    tellsFailure = '';
+    tellsResult = '';
     refreshRoster();
     refreshState();
     render();
