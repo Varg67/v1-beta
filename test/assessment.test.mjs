@@ -120,10 +120,25 @@ test('a period pending for over 12 hours asks about the last 12 hours', async ()
   assert.match(energyLine, /since 04:00, 12 hours ago/u);
   assert.equal(record.assessmentPendingSinceAt, new Date(START + 18 * HOUR_MS).toISOString());
 
+  // Past 12 hours the values stay frozen: moving the period never decays them twice.
+  const frozen = await (async () => {
+    let probe = askEverything(makeRecord());
+    const values = [];
+    for (let hour = 1; hour <= 30; hour += 1) {
+      probe = await tick(probe, START + hour * HOUR_MS, kin.communication);
+      if (hour >= 12) values.push(JSON.stringify(Object.fromEntries(Object.entries(probe.needs).map(([id, need]) => [id, need.currentValue]))));
+    }
+    return new Set(values);
+  })();
+  assert.equal(frozen.size, 1, [...frozen].join('\n'));
+
   // Once the companion answers, those 12 hours are confirmed.
   const answering = scriptedKin((question) => (isPolar(question) ? fillPolar(question, () => 'no') : {}));
   record = await tick(record, START + 31 * HOUR_MS, answering.communication);
   assert.equal(record.assessmentPendingSinceAt, null);
+  // One confirmed 12-hour period of decay from the last confirmed values, not a collapse.
+  assert.equal(record.needs.health.currentValue, 100);
+  assert.ok(record.needs.energy.currentValue > 20, `energy ${record.needs.energy.currentValue}`);
 });
 
 test('a meal at the minute between two periods counts once', async () => {
