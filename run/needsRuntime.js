@@ -229,7 +229,15 @@ export async function runNeedsInterview({ kinId, now, currentTime, communication
       return { ok: true, status: 'skipped', summary: 'The Needs Interview is already complete.' };
     }
     const commit = createStateWriter({ readState, writeState }, state);
-    const saveProgress = (progress) => commitOne(commit, kinId, progress);
+    // A save that would write what the last one wrote is skipped: the time of
+    // a slow Workshop is kept for the Asks.
+    let lastSaved;
+    const saveProgress = async (progress) => {
+      const text = JSON.stringify(progress);
+      if (text === lastSaved) return;
+      await commitOne(commit, kinId, progress);
+      lastSaved = text;
+    };
     const updated = await startInterview(record, { kinId, communication, now, currentTime, saveProgress });
     await saveProgress(updated);
     if (updated.simulationPhase === 'ready') {
