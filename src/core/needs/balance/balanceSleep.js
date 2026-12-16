@@ -47,10 +47,6 @@ export function resolveSleepHalfAt(startMs, traits) {
 // An episode whose start was estimated is neither (P21); an estimated wake
 // preserves nap detection (no hangover on <2h nap) without spurious groggy.
 export function resolveWaking(startMs, wakeMs, startEstimated, wakeEstimated, traits) {
-  if (traits === undefined && typeof wakeEstimated === 'object' && wakeEstimated !== null) {
-    traits = wakeEstimated;
-    wakeEstimated = startEstimated;
-  }
   if (startEstimated) return { nap: false, groggy: false };
   const hours = (wakeMs - startMs) / HOUR_MS;
   const nap = hours < NAP_MAX_HOURS;

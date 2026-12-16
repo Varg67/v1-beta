@@ -1,7 +1,7 @@
 import { cloneConditions, createConditions, isValidConditions } from './balance/balanceConditions.js';
-import { createBalanceState, processBalanceWindow } from './balance/balanceEngine.js';
+import { createBalanceState, isCriticalExposure, isIntakeHistory, processBalanceWindow } from './balance/balanceEngine.js';
 import { collectBalanceEvents, getSocialLinkEffect, parseBalanceTimestamp } from './balance/balanceEvents.js';
-import { DESIRE_SOCIAL_LINK_WINDOW_HOURS } from './balance/balanceParameters.js';
+import { DEPRIVATION_NEED_IDS, DESIRE_SOCIAL_LINK_WINDOW_HOURS } from './balance/balanceParameters.js';
 import { HOUR_MS, NEED_IDS, NEEDS_PERIOD_MAX_HOURS, SLEEP_STATES } from './needsDefinitions.js';
 
 // Needs Journal: the recent hours of a companion, at most NEEDS_PERIOD_MAX_HOURS
@@ -16,6 +16,16 @@ export const NEEDS_JOURNAL_MAX_EVENTS = 128;
 export const NEEDS_JOURNAL_MAX_RECOVERY_SPANS = 32;
 const PERIOD_MAX_MS = NEEDS_PERIOD_MAX_HOURS * HOUR_MS;
 const LINK_WINDOW_MS = DESIRE_SOCIAL_LINK_WINDOW_HOURS * HOUR_MS;
+// The cross-Need effects of the balance (P4, P8): hours past the critical limit
+// of Hydration, Energy or Satiety wear Health down after their grace, and the
+// fluid drunk over the last day speeds or slows Bladder. Every hour the journal
+// replays is one the companion was asked about, so the critical hours count as
+// evidenced and the drinks reported are the fluid intake.
+const BALANCE_WINDOW_OPTIONS = Object.freeze({
+  crossNeedEffects: Object.freeze({ deprivationToHealth: true, hydrationToBladder: true }),
+  fluidIntakeCoverage: 'known',
+  criticalExposureEvidence: DEPRIVATION_NEED_IDS,
+});
 
 function isRecord(value) {
   if (value === null || typeof value !== 'object') return false;
@@ -67,7 +77,15 @@ export function isNeedsJournal(journal) {
       journal.recoverySpans.length > NEEDS_JOURNAL_MAX_RECOVERY_SPANS) return false;
   const collected = collectBalanceEvents(journal.events, startMs, Infinity, () => true);
   if (collected.rejectedEventCount > 0 || collected.duplicateEventCount > 0) return false;
+  // Optional: journals written before the carried balance state existed start without it.
+  if (journal.criticalExposureHours !== undefined && !isCriticalExposure(journal.criticalExposureHours)) return false;
+  if (journal.fluidIntake !== undefined && !isFluidIntake(journal.fluidIntake)) return false;
   return journal.recoverySpans.every((span) => isRecoverySpan(span, startMs));
+}
+
+function isFluidIntake(fluidIntake) {
+  return isRecord(fluidIntake) && Object.keys(fluidIntake).length === 2 && isIntakeHistory(fluidIntake.history) &&
+    (fluidIntake.coverageStartedAt === null || Number.isFinite(parseBalanceTimestamp(fluidIntake.coverageStartedAt)));
 }
 
 // Desire events of the journal with a Social Link (getSocialLinkEffect).
@@ -95,11 +113,19 @@ export function replayJournal(journal, untilMs, traits) {
   const startMs = parseBalanceTimestamp(journal.startAt);
   let state = createBalanceState({
     values: journal.values, sleepState: journal.sleepState, traitProfile: traits, conditions: journal.conditions,
+    ...(journal.criticalExposureHours ? { criticalExposureHours: journal.criticalExposureHours } : {}),
+    ...(journal.fluidIntake ? {
+      intakeHistory: journal.fluidIntake.history, fluidIntakeCoverageStartedAt: journal.fluidIntake.coverageStartedAt,
+    } : {}),
   });
   const deltas = [];
   let sleepStateChangedAt = null;
   const result = () => ({
     values: { ...state.values }, sleepState: state.sleepState, conditions: cloneConditions(state.conditions),
+    criticalExposureHours: { ...state.criticalExposureHours },
+    fluidIntake: {
+      history: state.intakeHistory.map((entry) => ({ ...entry })), coverageStartedAt: state.fluidIntakeCoverageStartedAt,
+    },
     sleepStateChangedAt, deltas,
   });
   if (!(untilMs > startMs)) return result();
@@ -121,7 +147,7 @@ export function replayJournal(journal, untilMs, traits) {
     const { sleepStartedAt, sleepEndedAt } = state;
     const step = processBalanceWindow(state, {
       windowStartAt: iso(pieceStartMs), windowEndAt: iso(pieceEndMs), traitProfile: traits, events, recoveryEligible,
-      socialLinkIds,
+      socialLinkIds, ...BALANCE_WINDOW_OPTIONS,
     });
     // Events reach the journal already validated and deduplicated.
     if (step.rejectedEventCount > 0 || step.duplicateEventCount > 0) throw new TypeError('Invalid Needs Journal event.');
@@ -203,6 +229,8 @@ export function foldJournal(journal, toMs, traits) {
     values: replayed.values,
     sleepState: replayed.sleepState,
     conditions: replayed.conditions,
+    criticalExposureHours: replayed.criticalExposureHours,
+    fluidIntake: replayed.fluidIntake,
     events: journal.events.filter(({ occurredAt }) => Date.parse(occurredAt) >= toMs),
     recoverySpans: journal.recoverySpans.filter(({ endAt }) => Date.parse(endAt) > toMs)
       .map(({ startAt, endAt }) => ({ startAt: iso(Math.max(Date.parse(startAt), toMs)), endAt })),
