@@ -2,7 +2,7 @@ import { createConditions, isValidConditions } from './balance/balanceConditions
 import { ALCOHOL_LEVELS, BALANCE_VERSION, CANNABIS_LEVELS, TOBACCO_LEVELS } from './balance/balanceParameters.js';
 import {
   ASSESSMENT_SUBJECT_IDS, DELTA_TYPE, isNeedBand, isSubstanceSubject, NEED_IDS, NEEDS_SKIP_REASON, resolveInitialValue,
-  resolveNeedBand, SLEEP_STATES, SUBSTANCE_IDS,
+  resolveNeedBand, CONFIRMED_SLEEP_STATES, SUBSTANCE_IDS,
 } from './needsDefinitions.js';
 import { createJournal, isNeedsJournal } from './needsJournal.js';
 import { isTellId } from './needsTells.js';
@@ -271,7 +271,7 @@ function validateRecordVersion(record, version) {
       typeof record.balanceVersion !== 'string' || !BALANCE_VERSION_PATTERN.test(record.balanceVersion) ||
       !Object.hasOwn(PHASE_STATUSES, record.simulationPhase) ||
       !PHASE_STATUSES[record.simulationPhase].includes(record.interviewStatus) ||
-      !isTraitProfile(record.traitProfile) || !SLEEP_STATES.includes(record.sleepState) || !isRecord(record.needs) ||
+      !isTraitProfile(record.traitProfile) || !CONFIRMED_SLEEP_STATES.includes(record.sleepState) || !isRecord(record.needs) ||
       !isRecord(record.lastActivityEventIds) || !isRecord(record.diagnostics)) return false;
 
   if ([

@@ -153,8 +153,10 @@ export function resolveClosedItems({ alcoholAsked = false } = {}) {
   });
 }
 // Sleep State of a companion: confirmed by the companion, never presumed. It
-// starts awake and changes only with a confirmed answer.
-export const SLEEP_STATES = Object.freeze(['awake', 'sleeping']);
+// starts awake and changes only with a confirmed answer. The balance engine's
+// own SLEEP_STATES (balance/balanceParameters.js) also holds `unknown`, which
+// a stored record or journal never does.
+export const CONFIRMED_SLEEP_STATES = Object.freeze(['awake', 'sleeping']);
 export const RECONCILIATION_CYCLE_COUNT = 3;
 export const RECONCILIATION_ASLEEP_CYCLE_COUNT = 6;
 export const NEED_TELL_TTL_HOURS = 24;

@@ -9,7 +9,7 @@ App do Kindroid Workshop que acompanha as necessidades fictícias (Needs) dos Ki
 - `src/core/`: regras puras do relógio (`clockEngine.js`), da comunicação e dos Needs (`needs/` e `needs/balance/`).
 - `screen/`: painel (`index.html` com scripts clássicos, sem módulos).
 - `sample/`: exemplos dos arquivos de estado que o app grava no Workshop. O código não os lê.
-- `test/`: testes com `node:test`.
+- `test/`: testes com `node:test`. `needs-sim.test.mjs` roda o app completo (entrevista e dias de ticks) com um Kin falso, cooperativo ou caótico, no lugar do `kin` CLI.
 
 ## Requisitos
 
