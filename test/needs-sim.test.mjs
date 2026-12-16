@@ -38,7 +38,7 @@ function createFakeKin({ timeZone, mode, random, cycle }) {
   function answerPolar(skeleton) {
     const endMs = cycle.endMs;
     const answer = {};
-    for (const [, id] of skeleton.matchAll(/"(\w+)":"<yes\|no\|unknown>"/gu)) {
+    for (const [, id] of skeleton.matchAll(/"(\w+)":"\[yes\|no\|unknown\]"/gu)) {
       if (id === 'energy') {
         answer[id] = isAsleep(endMs - HOUR_MS + MINUTE_MS, timeZone) !== isAsleep(endMs - MINUTE_MS, timeZone) ? 'yes' : 'no';
       } else {
@@ -71,8 +71,8 @@ function createFakeKin({ timeZone, mode, random, cycle }) {
       return text;
     };
     const fill = (template) => template
-      .replace(/"<HH:MM>"/gu, () => `"${time()}"`)
-      .replace(/"<([^>]*)>"/gu, (_, choices) => JSON.stringify(random.pick(options(choices))));
+      .replace(/"\[HH:MM\]"/gu, () => `"${time()}"`)
+      .replace(/"\[([^\]]*)\]"/gu, (_, choices) => JSON.stringify(random.pick(options(choices))));
     const answer = {};
     for (const [, id, slot] of skeleton.matchAll(/"(\w+)":\[(.*?)\](?=,"\w+":\[|\}$)/gu)) {
       if (id === 'energy') {
@@ -83,14 +83,14 @@ function createFakeKin({ timeZone, mode, random, cycle }) {
       }
       const count = Math.min(limits[id] ?? 1, 1 + Math.floor(random.next() * 2));
       answer[id] = Array.from({ length: count }, () =>
-        JSON.parse(fill(/<\w+ item>/u.test(slot) ? random.pick(kinds[id]) : slot)));
+        JSON.parse(fill(/^\w+ items$/u.test(slot) ? random.pick(kinds[id]) : slot)));
     }
     return answer;
   }
 
   function answerInterview(skeleton) {
     const answer = {};
-    for (const [, id, choices] of skeleton.matchAll(/"(\w+)":"<([^>]*)>"/gu)) {
+    for (const [, id, choices] of skeleton.matchAll(/"(\w+)":"\[([^\]]*)\]"/gu)) {
       answer[id] = id === 'adult' ? 'yes' : random.pick(options(choices).filter((value) => value !== 'unknown' || random.next() < 0.1));
     }
     return answer;
@@ -100,7 +100,7 @@ function createFakeKin({ timeZone, mode, random, cycle }) {
     const lines = question.split('\n');
     const skeleton = lines.at(-1);
     if (question.includes('- yes: it happened')) return answerPolar(skeleton);
-    if (skeleton.includes('"at":"<HH:MM>"') || /<\w+ item>/u.test(skeleton)) return answerClosed(lines, skeleton);
+    if (skeleton.includes('"at":"[HH:MM]"') || /\[\w+ items\]/u.test(skeleton)) return answerClosed(lines, skeleton);
     return answerInterview(skeleton);
   }
 

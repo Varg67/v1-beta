@@ -1,0 +1,36 @@
+// Ask templates and how answers are read.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { INTERVIEW_TRAIT_IDS, SUBSTANCE_TRAIT_IDS, buildInterviewPrompt, readInterviewAnswer } from '../src/core/needs/needsTraits.js';
+import { matchOption } from '../src/core/needs/needsOptions.js';
+
+test('no Ask template uses angle brackets, which Kindroid strips as HTML', () => {
+  const prompt = buildInterviewPrompt([...INTERVIEW_TRAIT_IDS, ...SUBSTANCE_TRAIT_IDS]);
+  assert.doesNotMatch(prompt, /[<>]/u);
+  assert.match(prompt, /"socialPreference":"\[one_to_one\|small_group\|large_group\|flexible\|unknown\]"/u);
+});
+
+test('an option written another way is still read as that option', () => {
+  assert.equal(matchOption('Small Groups', ['one_to_one', 'small_group']), 'small_group');
+  assert.equal(matchOption('very-high', ['very_high', 'high']), 'very_high');
+  assert.equal(matchOption('[high]', ['low', 'normal', 'high']), 'high');
+  assert.equal(matchOption('medium', ['low', 'normal', 'high']), 'normal');
+  assert.equal(matchOption('medium', ['low', 'moderate', 'high']), 'moderate');
+  assert.equal(matchOption('8', [6, 7, 8]), 8);
+  assert.equal(matchOption(' Yes ', ['yes', 'no']), 'yes');
+});
+
+test('a description or an unknown word is not an option', () => {
+  assert.equal(matchOption('varies with energy, stress, privacy, and closeness', ['low', 'moderate', 'high']), null);
+  assert.equal(matchOption('medium', ['short', 'long']), null);
+  assert.equal(matchOption('lows', ['low', 'lows']), 'lows');
+  assert.equal(matchOption({}, ['yes']), null);
+});
+
+test('the answers seen in Kindroid are read', () => {
+  const ids = ['hygieneSensitivity', 'socialPreference', 'libido', 'desireAwareness', 'desireRelief'];
+  assert.deepEqual(readInterviewAnswer(ids, {
+    hygieneSensitivity: 'medium', socialPreference: 'small groups', libido: 'medium', desireAwareness: 'moderate', desireRelief: 'unknown',
+  }), { hygieneSensitivity: 'normal', socialPreference: 'small_group', libido: 'moderate', desireAwareness: 'normal', desireRelief: 'unknown' });
+  assert.deepEqual(readInterviewAnswer(['libido'], { libido: 'varies with energy, stress, privacy, and closeness' }), {});
+});
