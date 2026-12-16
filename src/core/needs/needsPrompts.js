@@ -119,15 +119,26 @@ export function buildClosedPrompt(needIds, periods, limits, { referenceMs, timeZ
   ].join('\n');
 }
 
-// Needs Interview: one question per trait, with its options.
+// Needs Interview (closed): one question per trait, each option with what it
+// means. The companion picks one word per key; `unknown` only when nothing it
+// knows about itself points to an option.
+export const INTERVIEW_RULES = Object.freeze([
+  'Answer about yourself, as your profile, backstory and memories establish you. Do not invent new facts.',
+  'For each key, choose exactly one option from its list and copy it exactly, without the brackets.',
+  'If nothing states it, choose the option closest to who you are. Choose unknown only if you truly cannot tell.',
+]);
+
+function describeOptions(options) {
+  if (!options.some(({ note }) => note)) return [];
+  return options.map(({ label, note }) => `- ${label}${note ? `: ${note}` : ''}`);
+}
+
 export function buildInterviewTemplate(questions) {
   return [
     CHECK_HEADER,
-    'Answer about yourself: describe only your own established traits. No narrative or explicit content.',
-    'Use unknown for any trait you do not know.',
-    CLOZE_RULE,
+    ...INTERVIEW_RULES,
     ONE_LINE_RULE,
-    ...questions.map(({ id, question, notes }) => `${id}: ${question}${notes ? ` (${notes})` : ''}`),
-    `{${questions.map(({ id, options }) => `"${id}":${placeholder([...options, 'unknown'])}`).join(',')}}`,
+    ...questions.flatMap(({ id, question, options }) => [`${id}: ${question}`, ...describeOptions(options)]),
+    `{${questions.map(({ id, options }) => `"${id}":${placeholder([...options.map(({ label }) => label), 'unknown'])}`).join(',')}}`,
   ].join('\n');
 }

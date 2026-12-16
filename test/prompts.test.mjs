@@ -34,3 +34,28 @@ test('the answers seen in Kindroid are read', () => {
   }), { hygieneSensitivity: 'normal', socialPreference: 'small_group', libido: 'moderate', desireAwareness: 'normal', desireRelief: 'unknown' });
   assert.deepEqual(readInterviewAnswer(['libido'], { libido: 'varies with energy, stress, privacy, and closeness' }), {});
 });
+
+test('every option of the closed Interview stands for a value of its trait', async () => {
+  const { NEEDS_TRAITS } = await import('../src/core/needs/needsTraits.js');
+  for (const [id, trait] of Object.entries(NEEDS_TRAITS)) {
+    const labels = trait.options.map(({ label }) => label);
+    assert.equal(new Set(labels).size, labels.length, id);
+    assert.deepEqual(trait.options.map(({ value }) => value).sort(), [...trait.values].sort(), id);
+    for (const { label, value } of trait.options) {
+      assert.deepEqual(readInterviewAnswer([id], { [id]: label }), { [id]: value }, `${id}: ${label}`);
+    }
+  }
+});
+
+test('the closed Interview reads its words, the catalog values and unknown', () => {
+  assert.deepEqual(readInterviewAnswer(['discomfortTolerance', 'libido', 'hungerSensitivity', 'bladderCapacity'], {
+    discomfortTolerance: 'bothers me a lot', libido: 'a few times a week', hungerSensitivity: 'high', bladderCapacity: 'unknown',
+  }), { discomfortTolerance: 'low', libido: 'moderate', hungerSensitivity: 'high', bladderCapacity: 'unknown' });
+});
+
+test('each Interview batch stays short', () => {
+  for (let start = 0; start < INTERVIEW_TRAIT_IDS.length; start += 7) {
+    assert.ok(buildInterviewPrompt(INTERVIEW_TRAIT_IDS.slice(start, start + 7)).length < 3000);
+  }
+  assert.ok(buildInterviewPrompt(SUBSTANCE_TRAIT_IDS).length < 3000);
+});
