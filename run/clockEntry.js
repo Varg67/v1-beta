@@ -238,6 +238,16 @@ const NEEDS_ACTION_TIMING = Object.freeze({
   askTimeoutMs: NEEDS_ASK_TIMEOUT_MS, deadlineMs: NEEDS_ACTION_COMMUNICATION_DEADLINE_MS,
 });
 
+// The Workshop does not always set TZ: the Clock's saved timezone stands in.
+async function readSavedClockTimezone() {
+  try {
+    const saved = JSON.parse(await readOptionalFile(CLOCK_STATE_PATH));
+    return typeof saved?.timezone === 'string' ? saved.timezone : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function runApp() {
   if (!isPlainObject(event)) {
     return { ok: false, status: 'failed', summary: 'The Workshop event is missing or invalid.' };
@@ -259,7 +269,8 @@ async function runApp() {
     }
     return runSubstanceModule({
       kinId: input.kinId, enabled: input.enabled,
-      currentTime: () => new Date(), timeZone: timezone, ...createNeedsDependencies(NEEDS_ACTION_TIMING),
+      currentTime: () => new Date(), timeZone: timezone || await readSavedClockTimezone(),
+      ...createNeedsDependencies(NEEDS_ACTION_TIMING),
     });
   }
 
@@ -281,7 +292,7 @@ async function runApp() {
   let needsResult;
   try {
     // The Needs Asks state times in the run's time zone, the one the Clock uses.
-    needsResult = await runNeedsTick({ tick: result.tick, timeZone: timezone, ...createNeedsDependencies() });
+    needsResult = await runNeedsTick({ tick: result.tick, timeZone: result.timeZone, ...createNeedsDependencies() });
   } catch {
     needsResult = { ok: false, summary: 'Needs processing could not be confirmed.' };
   }

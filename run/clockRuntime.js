@@ -55,6 +55,9 @@ export async function runClock(event, {
     return {
       ok: true,
       summary,
+      // The Needs Tick places its times in the Clock's timezone, which a run
+      // without TZ keeps from the saved Clock State.
+      timeZone: state.timezone,
       tick: { cycleId, cycleEndsAt: cycleId, eligibleFromAt: state.runningSinceAt },
     };
   } catch (error) {
