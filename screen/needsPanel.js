@@ -368,14 +368,19 @@
     // While this Screen interviews, the button stays focusable (aria-disabled)
     // so keyboard focus is not dropped; the click handler ignores it.
     const resetMode = !busy && (stateCorrupt || invalidRecord);
+    // Mirrors isBlankInterview: an Interview that ended with every trait unknown can be done again.
+    const blankInterview = complete && !resetMode && record.interviewStatus === 'completed' &&
+      INTERVIEW_TRAITS.filter((id) => traitProfile.adult === 'yes' || !DESIRE_TRAITS.includes(id))
+        .every((id) => traitProfile[id] === 'unknown');
     fields.interview.disabled = !busy && (substanceBusy || tellsBusy || actionBusy || !knownCompanion || rosterBlocked ||
-      (!resetMode && (!stateKnown || stateBlocked || complete)));
+      (!resetMode && (!stateKnown || stateBlocked || (complete && !blankInterview))));
     if (busy) fields.interview.setAttribute('aria-disabled', 'true');
     else fields.interview.removeAttribute('aria-disabled');
     setBusyAttribute(fields.interview, busy);
-    fields.interview.hidden = complete && !resetMode;
+    fields.interview.hidden = complete && !resetMode && !blankInterview;
     fields.refresh.disabled = busy || substanceBusy || tellsBusy || actionBusy || !!rosterRequest || !!stateRequest;
-    const buttonLabel = busy ? 'Interviewing…' : resetMode ? 'Reset and restart interview' : phase === 'interviewing' ? 'Resume interview' : 'Start interview';
+    const buttonLabel = busy ? 'Interviewing…' : resetMode ? 'Reset and restart interview'
+      : blankInterview ? 'Redo interview' : phase === 'interviewing' ? 'Resume interview' : 'Start interview';
     if (fields.interview.textContent !== buttonLabel) fields.interview.textContent = buttonLabel;
     const pendingSinceMs = complete ? parseIsoTimestamp(record?.assessmentPendingSinceAt) : NaN;
     // Mirrors NEEDS_UNCONFIRMED_FREEZE_AFTER_HOURS: past it, the Needs stop changing.
@@ -386,6 +391,8 @@
     const warning = [rosterFailure, stateBlocked && readFailure, interviewFailure,
       invalidRecord && 'The stored companion record is invalid.',
       resetMode && 'Reset and restart interview keeps a copy of the damaged data and asks the companion again.',
+      blankInterview && !busy && 'The interview answers were not recorded: every trait is unknown. ' +
+        'Redo the interview so the companion\'s own traits are used.',
       assessmentWarning].filter(Boolean).join(' ');
     if (fields.warning.textContent !== warning) fields.warning.textContent = warning;
     fields.warning.hidden = !warning;

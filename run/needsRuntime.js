@@ -14,6 +14,7 @@ import {
   validateNeedsRecord,
 } from '../src/core/needs/needsEngine.js';
 import { CYCLE_INTERVAL_MS } from '../src/core/clockEngine.js';
+import { isBlankInterview } from '../src/core/needs/needsInterview.js';
 import { NEEDS_SKIP_REASON } from '../src/core/needs/needsDefinitions.js';
 import { clearStaleDiagnostic, isRecord, parseTimestamp } from '../src/core/needs/needsState.js';
 
@@ -226,7 +227,11 @@ export async function runNeedsInterview({ kinId, now, currentTime, communication
       record = createNeedsRecord();
     }
     if (record.simulationPhase === 'ready' || record.simulationPhase === 'simulating') {
-      return { ok: true, status: 'skipped', summary: 'The Needs Interview is already complete.' };
+      if (!isBlankInterview(record)) {
+        return { ok: true, status: 'skipped', summary: 'The Needs Interview is already complete.' };
+      }
+      // An Interview that recorded no trait is done again from the start.
+      record = createNeedsRecord();
     }
     const commit = createStateWriter({ readState, writeState }, state);
     // A save that would write what the last one wrote is skipped: the time of

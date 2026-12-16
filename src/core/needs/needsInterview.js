@@ -19,6 +19,18 @@ const INTERVIEW_MIN_RUN_MS = 10_000;
 // the person's next start opens a new one.
 const INTERVIEW_RESUME_GRACE_MS = 60_000;
 
+// An Interview that ended with every trait `unknown`: the companion's answers
+// never reached the app (versions before the [a|b] templates, whose <a|b>
+// Kindroid stripped). It can be done again; the record starts over.
+export function isBlankInterview(record) {
+  return record?.interviewStatus === 'completed' && isRecordLike(record.traitProfile) &&
+    getInterviewTraitIds(record.traitProfile).every((id) => record.traitProfile[id] === UNKNOWN_TRAIT);
+}
+
+function isRecordLike(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 // Where the Interview stands: questions settled (`unknown` included) out of
 // those the companion is asked, and when the current window ends.
 export function describeInterviewProgress(record) {
