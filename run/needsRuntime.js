@@ -1,6 +1,8 @@
 import {
   communicateNeeds,
   createNeedsRecord,
+  describeInterviewProgress,
+  INTERVIEW_MAX_FAILED_ASKS,
   isOutdatedNeedsRecord,
   prepareNeedsCommunication,
   processNeedsTick,
@@ -89,9 +91,21 @@ export async function runNeedsInterview({ kinId, now, currentTime, listKins, rea
     };
     const updated = await startInterview(record, { kinId, communication, now, currentTime, saveProgress });
     await saveProgress(updated);
-    return updated.simulationPhase === 'ready'
-      ? { ok: true, status: 'completed', summary: 'The Needs Interview is complete.' }
-      : needsFailure('The Needs Interview was not completed. Valid progress was saved. Try again.');
+    if (updated.simulationPhase === 'ready') {
+      return { ok: true, status: 'completed', summary: 'The Needs Interview is complete.' };
+    }
+    const progress = describeInterviewProgress(updated);
+    const confirmed = `${progress.confirmed} of ${progress.total} traits confirmed`;
+    // Still within its 5-minute window: the Screen starts the next run. Only
+    // `ok` and the summary reach the Screen, which reads the progress from the
+    // saved record.
+    if (updated.interviewStatus === 'in_progress') {
+      return { ok: true, status: 'in_progress', summary: `The Needs Interview is in progress: ${confirmed}.`, progress };
+    }
+    return needsFailure(updated.interviewProgress?.failedAsks >= INTERVIEW_MAX_FAILED_ASKS
+      ? `The companion did not answer the Needs Interview (${confirmed}). Valid progress was saved. Try again.`
+      : `The 5-minute Needs Interview window ended with ${confirmed}. Valid progress was saved. ` +
+        'Start the interview again to ask the remaining questions.');
   } catch {
     return needsFailure('The Needs Interview could not be saved or resumed.');
   }

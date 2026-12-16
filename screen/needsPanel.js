@@ -16,6 +16,21 @@
   ];
   const SUBSTANCE_EXTRAS = { alcohol: ['hangoverUntilAt', 'Hangover'], tobacco: ['dizzyUntilAt', 'Dizzy'] };
   const UNCONFIRMED_FREEZE_AFTER_MS = 12 * 60 * 60_000;
+  // The Needs Interview's questions, in order, and its 5-minute window,
+  // mirroring needsTraits.js. The Desire traits count only for a confirmed adult.
+  const INTERVIEW_TRAITS = [
+    'adult', 'sleepRequirementHours', 'sleepQuality', 'chronotype', 'recoveryCapacity', 'generalHealth',
+    'discomfortTolerance', 'appetite', 'hungerSensitivity', 'mealPattern', 'fluidNeed', 'thirstSensitivity',
+    'drinkingHabit', 'bladderCapacity', 'bladderSensitivity', 'bathroomHabit', 'perspiration', 'bathingHabit',
+    'hygieneSensitivity', 'socialNeedIntensity', 'solitudeComfort', 'socialPreference',
+    'libido', 'desireAwareness', 'desireRelief',
+  ];
+  const DESIRE_TRAITS = ['libido', 'desireAwareness', 'desireRelief'];
+  const INTERVIEW_WINDOW_MS = 5 * 60_000;
+  // Each run of the Interview ends within the 1m run timeout; the window ends
+  // the loop long before this many runs, which only guards against a record
+  // that never leaves `in_progress`.
+  const MAX_INTERVIEW_RUNS = 30;
   const NEEDS = [
     ['energy', 'Energy', 'M13 2 4 14h7l-1 8 9-12h-7z'],
     ['health', 'Health', 'M12 20S3 15 3 8a4 4 0 0 1 9-1 4 4 0 0 1 9 1c0 7-9 12-9 12z'],
@@ -69,8 +84,9 @@
     day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
   });
   const fields = Object.fromEntries(
-    ['companion', 'refresh', 'progress', 'interview', 'warning', 'list', 'updated', 'processed', 'assessed',
-      'interview-state', 'asks', 'tells', 'error'].map((id) => [id, document.getElementById('needs-' + id)]),
+    ['companion', 'refresh', 'progress', 'interview', 'interview-meter', 'interview-bar', 'interview-fill',
+      'interview-time', 'warning', 'list', 'updated', 'processed', 'assessed', 'interview-state', 'asks', 'tells',
+      'error'].map((id) => [id, document.getElementById('needs-' + id)]),
   );
   const rowFields = new Map();
   const substanceFields = Object.fromEntries(['panel', 'status', 'notice', 'list', 'toggle', 'warning']
@@ -80,6 +96,7 @@
   let readFailure = '';
   let rosterFailure = '';
   let interviewFailure = '';
+  let interviewClickedMs = NaN;
   let substanceFailure = '';
   let busy = false;
   let substanceBusy = false;
@@ -181,6 +198,47 @@
       (neutral ? ` · ${neutral} neutral` : '');
   }
 
+  // Questions settled (`unknown` included) out of those the companion is asked,
+  // and when the current 5-minute window ends.
+  function describeInterview(record) {
+    const traitProfile = isPlainObject(record?.traitProfile) ? record.traitProfile : {};
+    const traitIds = INTERVIEW_TRAITS.filter((id) => !DESIRE_TRAITS.includes(id) || traitProfile.adult === 'yes');
+    const startedMs = parseIsoTimestamp(record?.interviewProgress?.windowStartedAt);
+    return {
+      confirmed: traitIds.filter((id) => Object.hasOwn(traitProfile, id)).length,
+      total: traitIds.length,
+      windowEndsMs: startedMs + INTERVIEW_WINDOW_MS,
+    };
+  }
+
+  function formatRemaining(ms) {
+    const seconds = Math.max(0, Math.ceil(ms / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+
+  function renderInterviewMeter(record, shown) {
+    fields['interview-meter'].hidden = !shown;
+    if (!shown) return;
+    const { confirmed, total, windowEndsMs } = describeInterview(record);
+    const label = `${confirmed} of ${total} traits confirmed`;
+    fields['interview-bar'].setAttribute('aria-valuemax', String(total));
+    fields['interview-bar'].setAttribute('aria-valuenow', String(confirmed));
+    fields['interview-bar'].setAttribute('aria-valuetext', label);
+    fields['interview-fill'].style.width = (total ? (confirmed / total) * 100 : 0) + '%';
+    // While the Screen runs the Interview the bar stays animated, so the wait
+    // for the companion's answer shows as activity between confirmed traits.
+    fields['interview-bar'].toggleAttribute('data-busy', busy);
+    fields['interview-bar'].setAttribute('aria-busy', String(busy));
+    // Until the first run saves its window, the window is counted from the click.
+    const endsMs = Number.isFinite(windowEndsMs) && record?.interviewStatus === 'in_progress'
+      ? windowEndsMs : interviewClickedMs + INTERVIEW_WINDOW_MS;
+    const timed = busy && Number.isFinite(endsMs);
+    const time = timed
+      ? `Waiting for the companion's answers · ${formatRemaining(endsMs - Date.now())} left of 5:00` : '';
+    if (fields['interview-time'].textContent !== time) fields['interview-time'].textContent = time;
+    fields['interview-time'].hidden = !timed;
+  }
+
   function render() {
     const kinId = fields.companion.value;
     const stored = Object.hasOwn(companions, kinId) ? companions[kinId] : undefined;
@@ -196,14 +254,18 @@
       !['uninitialized', 'interviewing', 'ready', 'simulating'].includes(phase) || (initialized && !complete));
     const knownCompanion = roster.some(({ id }) => id === kinId);
     const verifiedTraits = describeTraits(traitProfile);
-    const progress = busy ? `Processing interview · ${verifiedTraits}` :
+    const interview = describeInterview(record);
+    const confirmedTraits = `${interview.confirmed} of ${interview.total} traits confirmed`;
+    const progress = busy ? `Interviewing · ${confirmedTraits}` :
       rosterFailure ? 'Companion availability could not be verified.' :
       readFailure || invalidRecord ? 'Interview state could not be verified.' :
       !stateKnown || !rosterKnown ? 'Loading companion state…' :
       !knownCompanion ? 'Attach a companion in Kindroid Workshop to begin.' :
       complete ? `Interview complete · ${verifiedTraits}` : phase === 'interviewing'
-        ? `Incomplete · ${verifiedTraits}` : 'Interview required';
+        ? `Incomplete · ${confirmedTraits}` : 'Interview required';
     if (fields.progress.textContent !== progress) fields.progress.textContent = progress;
+    renderInterviewMeter(record, !complete && knownCompanion && !readFailure && !rosterFailure && !invalidRecord &&
+      (busy || phase === 'interviewing'));
     const actionBusy = otherActionBusy();
     fields.companion.disabled = busy || substanceBusy || actionBusy || !roster.length;
     fields.interview.disabled = busy || substanceBusy || actionBusy || !stateKnown || !knownCompanion ||
@@ -395,16 +457,37 @@
     const kinId = fields.companion.value;
     busy = true;
     interviewFailure = '';
+    interviewClickedMs = Date.now();
     render();
     const poll = setInterval(refreshState, 3500);
+    // Counts down the time left of the window between state reads.
+    const countdown = setInterval(render, 1000);
     try {
-      const reply = await request({ kin: 'action', name: INTERVIEW_ACTION, input: { kinId } }, 130000);
-      if (reply.ok !== true) interviewFailure = typeof reply.summary === 'string'
-        ? reply.summary : 'The interview was not completed. Please try again.';
+      // Each run asks what it can within the 1m run timeout and ends
+      // `in_progress` while the 5-minute window lasts: the Screen starts the
+      // next one until the Interview is complete or the run reports a failure.
+      for (let run = 0; run < MAX_INTERVIEW_RUNS; run += 1) {
+        const reply = await request({ kin: 'action', name: INTERVIEW_ACTION, input: { kinId } }, 130000);
+        if (reply.ok !== true) {
+          interviewFailure = typeof reply.summary === 'string'
+            ? reply.summary : 'The interview was not completed. Please try again.';
+          break;
+        }
+        await stateRequest;
+        await refreshState();
+        if (readFailure) {
+          interviewFailure = 'The interview progress could not be verified. Please try again.';
+          break;
+        }
+        const record = Object.hasOwn(companions, kinId) ? companions[kinId] : undefined;
+        if (record?.simulationPhase !== 'interviewing' || record.interviewStatus !== 'in_progress') break;
+        if (run === MAX_INTERVIEW_RUNS - 1) interviewFailure = 'The interview was not completed. Please try again.';
+      }
     } catch {
       interviewFailure = 'The Workshop did not confirm the interview.';
     } finally {
       clearInterval(poll);
+      clearInterval(countdown);
       await stateRequest;
       await refreshState();
       busy = false;

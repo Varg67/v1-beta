@@ -25,7 +25,7 @@ export {
   clampNeedValue, NEED_DEFINITIONS, NEED_IDS, NEED_POLARITY, resolveNeedBand, resolveNeedGrade,
 } from './needsDefinitions.js';
 export { communicateNeeds, prepareNeedsCommunication } from './needsCommunication.js';
-export { startInterview } from './needsInterview.js';
+export { describeInterviewProgress, INTERVIEW_MAX_FAILED_ASKS, startInterview } from './needsInterview.js';
 export { startSubstanceModule, stopSubstanceModule, SUBSTANCE_MODULE_RESULT } from './needsSubstances.js';
 export {
   createNeedsRecord, isOutdatedNeedsRecord, upgradeNeedsRecord, validateNeedsRecord,

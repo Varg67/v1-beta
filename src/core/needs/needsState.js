@@ -7,8 +7,8 @@ import {
 import { createJournal, isNeedsJournal } from './needsJournal.js';
 import { isTellId } from './needsTells.js';
 import {
-  DESIRE_TRAIT_IDS, getPendingInterviewTraits, INTERVIEW_TRAIT_IDS, isDesireEnabled, isTraitProfile, resolveNeedsTraits,
-  UNKNOWN_TRAIT,
+  DESIRE_TRAIT_IDS, getPendingInterviewTraits, INTERVIEW_MAX_TRAIT_ASKS, INTERVIEW_TRAIT_IDS, isDesireEnabled,
+  isTraitProfile, resolveNeedsTraits, UNKNOWN_TRAIT,
 } from './needsTraits.js';
 
 // Version 2: Trait Profile of the balance model 0.7, without Trait Modifiers,
@@ -242,6 +242,25 @@ function isRecordJournal(journal, version) {
   return version === T2_SCHEMA_VERSION ? isRecord(journal) : isNeedsJournal(journal);
 }
 
+// The window of the Interview under way (version 4): when it opened, how many
+// times each open question was asked without a readable answer, and the Asks
+// in a row the platform did not complete. Optional: a record written before the
+// field existed, or a finished Interview, has none.
+const INTERVIEW_PROGRESS_KEYS = Object.freeze(['windowStartedAt', 'askedTraits', 'failedAsks']);
+
+function validateInterviewProgress(record, version) {
+  const progress = record.interviewProgress;
+  if (progress === undefined) return true;
+  if (version !== NEEDS_SCHEMA_VERSION || record.simulationPhase !== 'interviewing' || !isRecord(progress) ||
+      Object.keys(progress).length !== INTERVIEW_PROGRESS_KEYS.length ||
+      !INTERVIEW_PROGRESS_KEYS.every((key) => Object.hasOwn(progress, key)) ||
+      !Number.isFinite(parseTimestamp(progress.windowStartedAt)) || !isCount(progress.failedAsks) ||
+      !isRecord(progress.askedTraits)) return false;
+  const pending = getPendingInterviewTraits(record.traitProfile);
+  return Object.entries(progress.askedTraits).every(([id, count]) => pending.includes(id) &&
+    Number.isSafeInteger(count) && count >= 1 && count < INTERVIEW_MAX_TRAIT_ASKS);
+}
+
 export function validateNeedsRecord(record) {
   return validateRecordVersion(record, NEEDS_SCHEMA_VERSION);
 }
@@ -260,6 +279,7 @@ function validateRecordVersion(record, version) {
     record.lastProcessedAt, record.lastWindowEndAt, record.lastAssessmentAt, record.sleepStateChangedAt,
   ].some((value) => !isNullableTimestamp(value))) return false;
   if (version === NEEDS_SCHEMA_VERSION ? !isValidConditions(record.conditions) : record.conditions !== undefined) return false;
+  if (!validateInterviewProgress(record, version)) return false;
   if (version === NEEDS_SCHEMA_VERSION ? !validateSubstanceModule(record)
     : record.substanceModule !== undefined || record.substances !== undefined) return false;
   // Optional: records written before the field existed have no pending assessment.
