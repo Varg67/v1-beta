@@ -74,6 +74,13 @@
   background: repeating-linear-gradient(135deg, var(--accent) 0 5px, var(--accent-deep) 5px 8px);
 }
 .need-indicator, .need-delta { color: var(--muted); font-size: .75rem; }
+.need-delta { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.need-delta[data-trend="better"] { color: var(--ok); }
+.need-delta[data-trend="worse"] { color: var(--warn); font-weight: 650; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
 .need-row[data-grade="moderate"] .need-indicator { color: var(--warn); }
 .need-row[data-grade="low"] .need-indicator { color: var(--danger); font-weight: 650; }
 .need-row[data-grade="critical"] .need-indicator { color: var(--danger); font-weight: 800; text-transform: uppercase; letter-spacing: .02em; }
