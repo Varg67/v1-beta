@@ -36,8 +36,13 @@ function readDetachedSinceAt(value) {
 async function loadState(readState) {
   const rawState = await readState();
   if (rawState === null) return { version: 1, companions: Object.create(null) };
-  const state = JSON.parse(rawState);
-  if (state?.version !== 1 || !isRecord(state.companions)) throw new Error('Invalid Needs State.');
+  let state;
+  try {
+    state = JSON.parse(rawState);
+  } catch (error) {
+    throw new NeedsRunError(NEEDS_RUN_ERROR.STATE_DAMAGED, error);
+  }
+  if (state?.version !== 1 || !isRecord(state.companions)) throw new NeedsRunError(NEEDS_RUN_ERROR.STATE_DAMAGED);
   const detachedSinceAt = readDetachedSinceAt(state.detachedSinceAt);
   return {
     version: 1,
@@ -55,8 +60,76 @@ function resumeEligibleFromAt(tick) {
   return Date.parse(tick.eligibleFromAt) >= cycleStartMs ? tick.eligibleFromAt : new Date(cycleStartMs).toISOString();
 }
 
-function needsFailure(summary) {
-  return { ok: false, status: 'failed', summary };
+// Codes of the Needs runs (docs: the error code table). Each failure says what
+// failed and where, so a run seen in Kindroid's run history can be traced:
+// the summary ends with its code in brackets.
+export const NEEDS_RUN_ERROR = Object.freeze({
+  INVALID_INPUT: 'NEEDS_INVALID_INPUT',
+  KIN_NOT_ATTACHED: 'NEEDS_KIN_NOT_ATTACHED',
+  ROSTER_UNAVAILABLE: 'NEEDS_ROSTER_UNAVAILABLE',
+  STATE_READ_FAILED: 'NEEDS_STATE_READ_FAILED',
+  STATE_DAMAGED: 'NEEDS_STATE_DAMAGED',
+  STATE_WRITE_FAILED: 'NEEDS_STATE_WRITE_FAILED',
+  STATE_BACKUP_FAILED: 'NEEDS_STATE_BACKUP_FAILED',
+  STATE_CONFLICT: 'NEEDS_STATE_CONFLICT',
+  RECORD_INVALID: 'NEEDS_RECORD_INVALID',
+  NOT_READY: 'NEEDS_NOT_READY',
+  INTERVIEW_NO_ANSWER: 'NEEDS_INTERVIEW_NO_ANSWER',
+  INTERVIEW_WINDOW_ENDED: 'NEEDS_INTERVIEW_WINDOW_ENDED',
+  SUBSTANCE_NOT_CHANGED: 'NEEDS_SUBSTANCE_NOT_CHANGED',
+  SEND_OUT_OF_TIME: 'NEEDS_SEND_OUT_OF_TIME',
+  SEND_UNCONFIRMED: 'NEEDS_SEND_UNCONFIRMED',
+  TICK_PARTIAL: 'NEEDS_TICK_PARTIAL',
+  UNEXPECTED: 'NEEDS_UNEXPECTED_ERROR',
+});
+
+const RUN_ERROR_MESSAGES = Object.freeze({
+  [NEEDS_RUN_ERROR.ROSTER_UNAVAILABLE]: 'the Workshop did not return the list of attached companions',
+  [NEEDS_RUN_ERROR.STATE_READ_FAILED]: 'the Workshop did not return needs-state.json',
+  [NEEDS_RUN_ERROR.STATE_DAMAGED]: 'needs-state.json is damaged and cannot be read',
+  [NEEDS_RUN_ERROR.STATE_WRITE_FAILED]: 'the Workshop did not confirm saving needs-state.json',
+  [NEEDS_RUN_ERROR.STATE_BACKUP_FAILED]: 'the Workshop did not confirm saving the copy of the damaged data',
+  [NEEDS_RUN_ERROR.UNEXPECTED]: 'an unexpected error stopped the run',
+});
+
+// An error of a Workshop call or of the stored state, with the code that names it.
+export class NeedsRunError extends Error {
+  constructor(code, cause) {
+    super(code, { cause });
+    this.code = code;
+  }
+}
+
+function tagErrors(code, call) {
+  return call && (async (...args) => {
+    try {
+      return await call(...args);
+    } catch (error) {
+      throw error instanceof NeedsRunError || error instanceof NeedsStateConflict ? error : new NeedsRunError(code, error);
+    }
+  });
+}
+
+// The Workshop calls of a run, each failing with the code of what it does.
+function withErrorCodes({ listKins, readState, writeState, backupState }) {
+  return {
+    listKins: tagErrors(NEEDS_RUN_ERROR.ROSTER_UNAVAILABLE, listKins),
+    readState: tagErrors(NEEDS_RUN_ERROR.STATE_READ_FAILED, readState),
+    writeState: tagErrors(NEEDS_RUN_ERROR.STATE_WRITE_FAILED, writeState),
+    backupState: tagErrors(NEEDS_RUN_ERROR.STATE_BACKUP_FAILED, backupState),
+  };
+}
+
+function needsFailure(summary, code) {
+  return { ok: false, status: 'failed', code, summary: `${summary} [${code}]` };
+}
+
+// The failure of `action` ("Send now", …) from what was thrown.
+function failureFrom(error, action, conflictSummary) {
+  if (error instanceof NeedsStateConflict) return needsFailure(conflictSummary, NEEDS_RUN_ERROR.STATE_CONFLICT);
+  const code = error instanceof NeedsRunError ? error.code : NEEDS_RUN_ERROR.UNEXPECTED;
+  const message = RUN_ERROR_MESSAGES[code] ?? RUN_ERROR_MESSAGES[NEEDS_RUN_ERROR.UNEXPECTED];
+  return needsFailure(`${action}: ${message}.`, code);
 }
 
 async function isKinAttached(listKins, kinId) {
@@ -125,7 +198,7 @@ async function loadStateForInterview({ readState, writeState, backupState }) {
   try {
     return await loadState(readState);
   } catch (error) {
-    if (!(error instanceof SyntaxError) && error?.message !== 'Invalid Needs State.') throw error;
+    if (error?.code !== NEEDS_RUN_ERROR.STATE_DAMAGED) throw error;
     const rawState = await readState();
     if (!backupState) throw error;
     await backupState(rawState);
@@ -134,18 +207,21 @@ async function loadStateForInterview({ readState, writeState, backupState }) {
   }
 }
 
-export async function runNeedsInterview({ kinId, now, currentTime, listKins, readState, writeState, backupState, communication }) {
-  if (!isValidKinId(kinId)) return needsFailure('A valid companion must be selected.');
-  if (!isValidDate(now)) return needsFailure('Needs Interview time is invalid.');
+export async function runNeedsInterview({ kinId, now, currentTime, communication, ...calls }) {
+  if (!isValidKinId(kinId)) return needsFailure('Interview: a valid companion must be selected.', NEEDS_RUN_ERROR.INVALID_INPUT);
+  if (!isValidDate(now)) return needsFailure('Interview: the run time is invalid.', NEEDS_RUN_ERROR.INVALID_INPUT);
+  const { listKins, readState, writeState, backupState } = withErrorCodes(calls);
   try {
-    if (!await isKinAttached(listKins, kinId)) return needsFailure('The companion is not attached to this app.');
+    if (!await isKinAttached(listKins, kinId)) {
+      return needsFailure('Interview: the companion is not attached to this app.', NEEDS_RUN_ERROR.KIN_NOT_ATTACHED);
+    }
     const state = await loadStateForInterview({ readState, writeState, backupState });
     const stored = Object.hasOwn(state.companions, kinId) ? state.companions[kinId] : undefined;
     // A record from an earlier schema version is replaced by a new Interview.
     let record = stored === undefined || isOutdatedNeedsRecord(stored) ? createNeedsRecord() : stored;
     if (!validateNeedsRecord(record)) {
       // An invalid record is copied aside, and the Interview starts over.
-      if (!backupState) return needsFailure('The stored companion record is invalid.');
+      if (!backupState) return needsFailure('Interview: the stored companion record is invalid.', NEEDS_RUN_ERROR.RECORD_INVALID);
       await backupState(JSON.stringify({ kinId, savedAt: now.toISOString(), record: stored }));
       record = createNeedsRecord();
     }
@@ -167,15 +243,14 @@ export async function runNeedsInterview({ kinId, now, currentTime, listKins, rea
     if (updated.interviewStatus === 'in_progress') {
       return { ok: true, status: 'in_progress', summary: `The Needs Interview is in progress: ${confirmed}.`, progress };
     }
-    return needsFailure(updated.interviewProgress?.failedAsks >= INTERVIEW_MAX_FAILED_ASKS
-      ? `The companion did not answer the Needs Interview (${confirmed}). Valid progress was saved. Try again.`
-      : `The 5-minute Needs Interview window ended with ${confirmed}. Valid progress was saved. ` +
-        'Start the interview again to ask the remaining questions.');
+    return updated.interviewProgress?.failedAsks >= INTERVIEW_MAX_FAILED_ASKS
+      ? needsFailure(`Interview: the companion did not answer the Needs Interview (${confirmed}). ` +
+        'Valid progress was saved. Try again.', NEEDS_RUN_ERROR.INTERVIEW_NO_ANSWER)
+      : needsFailure(`Interview: the 5-minute Needs Interview window ended with ${confirmed}. Valid progress was saved. ` +
+        'Start the interview again to ask the remaining questions.', NEEDS_RUN_ERROR.INTERVIEW_WINDOW_ENDED);
   } catch (error) {
-    if (error instanceof NeedsStateConflict) {
-      return needsFailure('The companion record changed while the Needs Interview ran. Valid progress was saved. Try again.');
-    }
-    return needsFailure('The Needs Interview could not be saved or resumed.');
+    return failureFrom(error, 'Interview',
+      'Interview: the companion record changed while the Needs Interview ran. Valid progress was saved. Try again.');
   }
 }
 
@@ -195,23 +270,31 @@ const SUBSTANCE_MODULE_SUMMARIES = Object.freeze({
 // Turns the Substance Module on (with Ask 3) or off for a companion, at the
 // person's request on the Screen. Turning it off also retracts what was told
 // about the substances right away.
-export async function runSubstanceModule({ kinId, enabled, now, currentTime, timeZone, listKins, readState, writeState, communication }) {
-  if (!isValidKinId(kinId)) return needsFailure('A valid companion must be selected.');
-  if (typeof enabled !== 'boolean') return needsFailure('The module must be turned on or off.');
-  if (!isValidDate(now)) return needsFailure('Substance module time is invalid.');
+export async function runSubstanceModule({ kinId, enabled, now, currentTime, timeZone, communication, ...calls }) {
+  const invalid = (summary) => needsFailure(`Substance module: ${summary}`, NEEDS_RUN_ERROR.INVALID_INPUT);
+  if (!isValidKinId(kinId)) return invalid('a valid companion must be selected.');
+  if (typeof enabled !== 'boolean') return invalid('the module must be turned on or off.');
+  if (!isValidDate(now)) return invalid('the run time is invalid.');
+  const { listKins, readState, writeState } = withErrorCodes(calls);
   try {
-    if (!await isKinAttached(listKins, kinId)) return needsFailure('The companion is not attached to this app.');
+    if (!await isKinAttached(listKins, kinId)) {
+      return needsFailure('Substance module: the companion is not attached to this app.', NEEDS_RUN_ERROR.KIN_NOT_ATTACHED);
+    }
     const state = await loadState(readState);
     const record = Object.hasOwn(state.companions, kinId) ? state.companions[kinId] : undefined;
-    if (record === undefined || isOutdatedNeedsRecord(record)) return needsFailure(SUBSTANCE_MODULE_SUMMARIES.ineligible);
-    if (!validateNeedsRecord(record)) return needsFailure('The stored companion record is invalid.');
+    if (record === undefined || isOutdatedNeedsRecord(record)) {
+      return needsFailure(`Substance module: ${SUBSTANCE_MODULE_SUMMARIES.ineligible}`, NEEDS_RUN_ERROR.NOT_READY);
+    }
+    if (!validateNeedsRecord(record)) {
+      return needsFailure('Substance module: the stored companion record is invalid.', NEEDS_RUN_ERROR.RECORD_INVALID);
+    }
     const { record: updated, result } = enabled
       ? await startSubstanceModule(record, { kinId, communication, now, currentTime })
       : stopSubstanceModule(record, { now, currentTime });
     if (result === SUBSTANCE_MODULE_RESULT.UNCHANGED) {
       return { ok: true, status: 'skipped', summary: enabled ? 'The substance module is already on.' : 'The substance module is already off.' };
     }
-    if (result === SUBSTANCE_MODULE_RESULT.INELIGIBLE) return needsFailure(SUBSTANCE_MODULE_SUMMARIES[result]);
+    if (result === SUBSTANCE_MODULE_RESULT.INELIGIBLE) return needsFailure(`Substance module: ${SUBSTANCE_MODULE_SUMMARIES[result]}`, NEEDS_RUN_ERROR.NOT_READY);
     // The Ask was counted even when unanswered: keep its diagnostics.
     const commit = createStateWriter({ readState, writeState }, state);
     state.companions[kinId] = result === SUBSTANCE_MODULE_RESULT.DISABLED
@@ -230,30 +313,31 @@ export async function runSubstanceModule({ kinId, enabled, now, currentTime, tim
     }
     return result === SUBSTANCE_MODULE_RESULT.ENABLED || result === SUBSTANCE_MODULE_RESULT.DISABLED
       ? { ok: true, status: 'completed', summary: SUBSTANCE_MODULE_SUMMARIES[result] }
-      : needsFailure(SUBSTANCE_MODULE_SUMMARIES[result]);
+      : needsFailure(`Substance module: ${SUBSTANCE_MODULE_SUMMARIES[result]}`, NEEDS_RUN_ERROR.SUBSTANCE_NOT_CHANGED);
   } catch (error) {
-    if (error instanceof NeedsStateConflict) {
-      return needsFailure('The companion record changed while the substance module was updated. Try again.');
-    }
-    return needsFailure('The substance module could not be saved.');
+    return failureFrom(error, 'Substance module',
+      'Substance module: the companion record changed while the module was updated. Try again.');
   }
 }
 
 // "Send now": tells the companion again, at once, every Tell in place, with
 // the texts of the hourly cycle. It asks nothing and changes no Need: the next
 // Tick runs as it would have.
-export async function runSendNeedsTells({ kinId, now, timeZone, listKins, readState, writeState, communication }) {
-  if (!isValidKinId(kinId)) return needsFailure('A valid companion must be selected.');
-  if (!isValidDate(now)) return needsFailure('Send time is invalid.');
+export async function runSendNeedsTells({ kinId, now, timeZone, communication, ...calls }) {
+  if (!isValidKinId(kinId)) return needsFailure('Send now: a valid companion must be selected.', NEEDS_RUN_ERROR.INVALID_INPUT);
+  if (!isValidDate(now)) return needsFailure('Send now: the run time is invalid.', NEEDS_RUN_ERROR.INVALID_INPUT);
+  const { listKins, readState, writeState } = withErrorCodes(calls);
   try {
-    if (!await isKinAttached(listKins, kinId)) return needsFailure('The companion is not attached to this app.');
+    if (!await isKinAttached(listKins, kinId)) {
+      return needsFailure('Send now: the companion is not attached to this app.', NEEDS_RUN_ERROR.KIN_NOT_ATTACHED);
+    }
     const state = await loadState(readState);
     const record = Object.hasOwn(state.companions, kinId) ? state.companions[kinId] : undefined;
     if (record === undefined || isOutdatedNeedsRecord(record) || !validateNeedsRecord(record)) {
-      return needsFailure('The companion has no Needs to send yet.');
+      return needsFailure('Send now: the companion has no Needs to send yet.', NEEDS_RUN_ERROR.NOT_READY);
     }
     if (record.simulationPhase !== 'simulating') {
-      return needsFailure('Messages can be sent after the first hourly update.');
+      return needsFailure('Send now: messages can be sent after the first hourly update.', NEEDS_RUN_ERROR.NOT_READY);
     }
     const commit = createStateWriter({ readState, writeState }, state);
     state.companions[kinId] = prepareNeedsCommunication(record, now, timeZone, { resend: true });
@@ -267,44 +351,51 @@ export async function runSendNeedsTells({ kinId, now, timeZone, listKins, readSt
     const done = communicated.diagnostics.tellCount - record.diagnostics.tellCount;
     const error = communicated.diagnostics?.lastError;
     if (error?.recordedAt === now.toISOString() && error.channel === 'tell') {
-      return needsFailure(error.code === NEEDS_SKIP_REASON.RUN_BUDGET_EXHAUSTED
-        ? `Sent ${done} before the run ran out of time. The next hourly update sends the rest.`
-        : 'Some messages could not be confirmed. The next hourly update tries again.');
+      return error.code === NEEDS_SKIP_REASON.RUN_BUDGET_EXHAUSTED
+        ? needsFailure(`Send now: sent ${done} before the run ran out of time. The next hourly update sends the rest.`,
+          NEEDS_RUN_ERROR.SEND_OUT_OF_TIME)
+        : needsFailure(`Send now: the Workshop did not confirm a message (${error.code}). ` +
+          'The next hourly update tries again.', NEEDS_RUN_ERROR.SEND_UNCONFIRMED);
     }
     if (!done) return { ok: true, status: 'skipped', summary: 'Nothing to send: no message is in place now.' };
     return { ok: true, status: 'completed', summary: `Sent ${done} message${done === 1 ? '' : 's'} now.` };
   } catch (error) {
-    if (error instanceof NeedsStateConflict) {
-      return needsFailure('The companion record changed while sending. Try again.');
-    }
-    return needsFailure('The messages could not be sent.');
+    return failureFrom(error, 'Send now', 'Send now: the companion record changed while sending. Try again.');
   }
 }
 
-export async function runNeedsTick({ tick, now, timeZone, listKins, readState, writeState, communication }) {
+export async function runNeedsTick({ tick, now, timeZone, communication, ...calls }) {
   if (tick === undefined || tick === null) return { ok: true, status: 'skipped', summary: '' };
   if (!isRecord(tick) || !isValidDate(now) || !Number.isFinite(parseTimestamp(tick.cycleId)) ||
       !Number.isFinite(parseTimestamp(tick.cycleEndsAt)) || !Number.isFinite(parseTimestamp(tick.eligibleFromAt))) {
-    return needsFailure('Needs Cycle input is invalid.');
+    return needsFailure('Hourly update: the Needs Cycle input is invalid.', NEEDS_RUN_ERROR.INVALID_INPUT);
   }
+  const { listKins, readState, writeState } = withErrorCodes(calls);
   let state;
   try {
     state = await loadState(readState);
-  } catch {
-    return needsFailure('Needs State could not be read.');
+  } catch (error) {
+    return failureFrom(error, 'Hourly update', '');
   }
+  // What kept this tick from being confirmed: run codes, and each companion's
+  // own error code (shown in Needs diagnostics).
+  const issues = new Set();
   let partial = false;
+  const flag = (code) => {
+    partial = true;
+    issues.add(code);
+  };
   const ready = Object.entries(state.companions).filter(([, record]) => {
     // A record from an earlier schema version waits, without an error, for a new Interview.
     if (isOutdatedNeedsRecord(record)) return false;
     if (!validateNeedsRecord(record)) {
-      partial = true;
+      flag(NEEDS_RUN_ERROR.RECORD_INVALID);
       return false;
     }
     return record.simulationPhase === 'ready' || record.simulationPhase === 'simulating';
   });
   if (!ready.length) {
-    return partial ? needsFailure('Stored Needs State contains invalid companion records.')
+    return partial ? needsFailure('Hourly update: needs-state.json holds invalid companion records.', NEEDS_RUN_ERROR.RECORD_INVALID)
       : { ok: true, status: 'skipped', summary: '' };
   }
 
@@ -312,9 +403,9 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
   try {
     const kins = await listKins();
     if (Array.isArray(kins)) attached = new Set(kins);
-    else partial = true;
+    else flag(NEEDS_RUN_ERROR.ROSTER_UNAVAILABLE);
   } catch {
-    partial = true;
+    flag(NEEDS_RUN_ERROR.ROSTER_UNAVAILABLE);
   }
   const rotation = ((Math.floor(Date.parse(tick.cycleEndsAt) / CYCLE_INTERVAL_MS) % ready.length) + ready.length) % ready.length;
   const ordered = ready.slice(rotation).concat(ready.slice(0, rotation));
@@ -350,10 +441,10 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
           detachmentChanges[kinId] = null;
           detachmentChanged = true;
         }
-        if (updated.diagnostics?.lastError?.recordedAt === now.toISOString()) partial = true;
+        if (updated.diagnostics?.lastError?.recordedAt === now.toISOString()) flag(updated.diagnostics.lastError.code);
       }
     } catch {
-      partial = true;
+      flag(NEEDS_RUN_ERROR.UNEXPECTED);
     }
   }
   if (processed.length || detachmentChanged) {
@@ -362,17 +453,19 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
       // next tick simulates it from its own `lastWindowEndAt`.
       const conflicts = await commit(processed.map(([kinId]) => [kinId, state.companions[kinId]]), detachmentChanges);
       if (conflicts.length) {
-        partial = true;
+        flag(NEEDS_RUN_ERROR.STATE_CONFLICT);
         for (let index = processed.length - 1; index >= 0; index -= 1) {
           if (conflicts.includes(processed[index][0])) processed.splice(index, 1);
         }
       }
     } catch {
-      return needsFailure('Needs changes were not confirmed by storage.');
+      return needsFailure('Hourly update: the Workshop did not confirm saving needs-state.json.',
+        NEEDS_RUN_ERROR.STATE_WRITE_FAILED);
     }
   }
   if (!processed.length) {
-    return partial ? needsFailure('Needs processing could not be confirmed.')
+    return partial ? needsFailure(`Hourly update: Needs processing could not be confirmed (${[...issues].join(', ')}).`,
+      NEEDS_RUN_ERROR.TICK_PARTIAL)
       : { ok: true, status: 'skipped', summary: '' };
   }
 
@@ -386,21 +479,24 @@ export async function runNeedsTick({ tick, now, timeZone, listKins, readState, w
         if (JSON.stringify(updated) !== JSON.stringify(state.companions[kinId])) {
           communicated.push([kinId, updated]);
           state.companions[kinId] = updated;
-          if (updated.diagnostics?.lastError?.recordedAt === now.toISOString()) partial = true;
+          if (updated.diagnostics?.lastError?.recordedAt === now.toISOString()) flag(updated.diagnostics.lastError.code);
         }
       } catch {
-        partial = true;
+        flag(NEEDS_RUN_ERROR.UNEXPECTED);
       }
     }
   }
   if (communicated.length) {
     try {
-      if ((await commit(communicated)).length) partial = true;
+      if ((await commit(communicated)).length) flag(NEEDS_RUN_ERROR.STATE_CONFLICT);
     } catch {
-      partial = true;
+      flag(NEEDS_RUN_ERROR.STATE_WRITE_FAILED);
     }
   }
   return partial
-    ? { ok: true, status: 'partial', summary: 'Needs processing was partially confirmed.' }
+    ? {
+      ok: true, status: 'partial', code: NEEDS_RUN_ERROR.TICK_PARTIAL,
+      summary: `Hourly update: Needs processing was partially confirmed (${[...issues].join(', ')}). [${NEEDS_RUN_ERROR.TICK_PARTIAL}]`,
+    }
     : { ok: true, status: 'completed', summary: 'Needs processing completed.' };
 }

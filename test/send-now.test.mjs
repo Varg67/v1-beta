@@ -132,7 +132,8 @@ test('a send that is not confirmed is reported and left for the next hourly upda
   const store = deps(ticked, createCommunication({ fail: true }));
   const result = await runSendNeedsTells({ kinId: KIN_ID, now: new Date(START_MS + 60_000), timeZone: 'UTC', ...store });
   assert.equal(result.ok, false);
-  assert.match(result.summary, /could not be confirmed/u);
+  assert.match(result.summary, /did not confirm a message \(TIMEOUT\).*\[NEEDS_SEND_UNCONFIRMED\]$/u);
+  assert.equal(result.code, 'NEEDS_SEND_UNCONFIRMED');
   assert.equal(store.record.needs.energy.communicationPending, true);
   assert.ok(validateNeedsRecord(store.record));
 });
@@ -210,5 +211,6 @@ test('Send now tells how many went out before the run ran out of time', async ()
   const result = await runSendNeedsTells({ kinId: KIN_ID, now: new Date(START_MS + 60_000), timeZone: 'UTC',
     ...deps(ticked, communication) });
   assert.equal(result.ok, false);
-  assert.equal(result.summary, 'Sent 1 before the run ran out of time. The next hourly update sends the rest.');
+  assert.equal(result.summary,
+    'Send now: sent 1 before the run ran out of time. The next hourly update sends the rest. [NEEDS_SEND_OUT_OF_TIME]');
 });

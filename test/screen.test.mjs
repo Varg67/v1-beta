@@ -53,3 +53,21 @@ test('the Screen names every substance level', () => {
   const levels = Object.fromEntries(panelConstant('SUBSTANCES').map(([id, , , names]) => [id, Object.keys(names)]));
   assert.deepEqual(levels, { alcohol: [...ALCOHOL_LEVELS], cannabis: [...CANNABIS_LEVELS], tobacco: [...TOBACCO_LEVELS] });
 });
+
+test('the Screen explains every companion error code and names every stage', async () => {
+  const { COMMUNICATION_ERROR } = await import('../src/core/communication/communicationContract.js');
+  const { NEEDS_SKIP_REASON } = await import('../src/core/needs/needsDefinitions.js');
+  const { DIAGNOSTIC_STAGES } = await import('../src/core/needs/needsState.js');
+  const { readdirSync } = await import('node:fs');
+  const dir = new URL('../src/core/needs/', import.meta.url);
+  // The codes the engine records for an answer it cannot use.
+  const recorded = readdirSync(dir).filter((name) => name.endsWith('.js')).flatMap((name) =>
+    [...readFileSync(new URL(name, dir), 'utf8').matchAll(/recordDiagnostic\([^,]+, '[a-z]+', [^,]+, '([A-Z_]+)'/gu)]
+      .map(([, code]) => code));
+  assert.ok(recorded.length >= 4);
+  const codes = new Set([...Object.values(COMMUNICATION_ERROR), ...Object.values(NEEDS_SKIP_REASON), ...recorded]);
+  assert.deepEqual(Object.keys(panelConstant('ERROR_MESSAGES')).sort(), [...codes].sort());
+  assert.deepEqual(Object.keys(panelConstant('STAGE_LABELS')).sort(), [...DIAGNOSTIC_STAGES].sort());
+  const doc = readFileSync(new URL('../docs/error-codes.md', import.meta.url), 'utf8');
+  for (const code of codes) assert.ok(doc.includes(`\`${code}\``), code);
+});

@@ -45,6 +45,37 @@
   // Mirrors NEEDS_SCHEMA_VERSION (4). A version 2 or 3 record is shown as it is:
   // the next Tick upgrades it. An earlier record waits for a new Interview.
   const RECORD_VERSIONS = [2, 3, 4];
+  // What each companion error code in Needs diagnostics means (docs: the error
+  // code table). Mirrors COMMUNICATION_ERROR, NEEDS_SKIP_REASON and the codes
+  // the engine records for an answer it cannot use.
+  const ERROR_MESSAGES = {
+    INVALID_INPUT: 'The app sent an invalid request to the Workshop.',
+    INVALID_RESPONSE: 'The Workshop returned an answer the app could not read.',
+    EMPTY_RESPONSE: 'The companion returned an empty answer.',
+    LIMIT_EXCEEDED: 'The question, message or answer was over the size limit.',
+    KIN_NOT_FOUND: 'The Workshop did not find the companion.',
+    PERMISSION_DENIED: 'The Workshop refused the call (permission).',
+    TIMEOUT: 'The companion did not answer in time.',
+    RATE_LIMITED: 'Too many calls: Kindroid asked to wait (429).',
+    PLATFORM_UNAVAILABLE: 'Kindroid was unavailable (503).',
+    COMMUNICATION_FAILED: 'The call to the Workshop failed.',
+    UNKNOWN_OUTCOME: 'The Workshop did not confirm whether the call worked.',
+    RUN_BUDGET_EXHAUSTED: 'The run ran out of time. The next run continues.',
+    KIN_ROSTER_UNAVAILABLE: 'The list of attached companions was unavailable.',
+    INVALID_INTERVIEW_RESPONSE: 'The interview answer had no valid option.',
+    INVALID_SUBSTANCE_RESPONSE: 'The substance answer had no valid option.',
+    UNCONFIRMED_POLAR_ASSESSMENT: 'The yes/no answer had no valid yes or no.',
+    INVALID_CLOSED_ASSESSMENT: 'Some details of the answer were invalid and ignored.',
+  };
+  // Where the error happened. Mirrors DIAGNOSTIC_STAGES.
+  const STAGE_LABELS = {
+    interview: 'Interview',
+    substance: 'Substance questions',
+    polar: 'Hourly check (yes/no)',
+    closed: 'Hourly check (details)',
+    tell: 'Sending a message',
+    retract: 'Removing a message',
+  };
   // Each Need Band with its label and Need Grade (the global level that sets
   // the colour), mirroring the balance catalog. Energy keeps the global names.
   const BAND_LABELS = {
@@ -386,9 +417,18 @@
     const tellCount = record?.diagnostics?.tellCount;
     fields.asks.textContent = Number.isSafeInteger(askCount) && askCount >= 0 ? String(askCount) : '—';
     fields.tells.textContent = Number.isSafeInteger(tellCount) && tellCount >= 0 ? String(tellCount) : '—';
-    const error = record?.diagnostics?.lastError;
+    fields.error.textContent = describeError(record?.diagnostics?.lastError);
+  }
+
+  // The last companion error: its code, what it means, where and when it happened.
+  function describeError(error) {
     const code = typeof error === 'string' ? error : error?.code;
-    fields.error.textContent = typeof code === 'string' ? code.replaceAll('_', ' ') : '—';
+    if (typeof code !== 'string' || !code) return '—';
+    const parts = [Object.hasOwn(ERROR_MESSAGES, code) ? `${code}: ${ERROR_MESSAGES[code]}` : code];
+    if (Object.hasOwn(STAGE_LABELS, error?.stage ?? '')) parts.push(STAGE_LABELS[error.stage]);
+    if (typeof error?.key === 'string' && /^needs\.[a-z]+(?:\.event)?$/u.test(error.key)) parts.push(describeTellKey(error.key));
+    if (Number.isFinite(parseIsoTimestamp(error?.recordedAt))) parts.push(showDate(error.recordedAt));
+    return parts.join(' · ');
   }
 
   function isActiveClock(value) {

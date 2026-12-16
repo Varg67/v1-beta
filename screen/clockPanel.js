@@ -149,7 +149,7 @@
       ? Object.hasOwn(LEGACY_DIAGNOSTIC_MESSAGES, value.code)
         ? LEGACY_DIAGNOSTIC_MESSAGES[value.code] : 'A previous run reported an error.'
       : value.message;
-    return { recordedAt, message };
+    return { recordedAt, message, code: value.code };
   }
 
   function formatters(zone) {
@@ -257,7 +257,8 @@
     notice('clock-diagnostics', details.join(' · '));
     const warnings = [actionError, readError, diagnosticError,
       overdue && 'The expected cycle has passed without a confirmed tick.',
-      unresolvedError && ('Last recorded error: ' + lastError.message)];
+      unresolvedError && ('Last recorded error: ' + lastError.message +
+        (/^[a-z_]{1,40}$/u.test(lastError.code ?? '') ? ' [CLOCK_' + lastError.code.toUpperCase() + ']' : ''))];
     notice('warning', [...new Set(warnings.filter(Boolean))].join(' '));
   }
 

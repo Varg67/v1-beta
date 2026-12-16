@@ -81,6 +81,8 @@
 .needs-diagnostics { margin-top: .7rem; font-size: .84rem; }
 .needs-diagnostics summary { cursor: pointer; min-height: 44px; align-content: center; font-weight: 650; }
 .needs-diagnostic-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem 1rem; }
+.needs-diagnostic-wide { grid-column: 1 / -1; }
+#needs-error { font-weight: 500; overflow-wrap: anywhere; }
 .needs-diagnostic-grid dt, .needs-diagnostic-grid dd { font-size: .81rem; }
 .companion-field select:focus-visible, .needs-diagnostics summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 /* Substance Module (stage 3): an optional section, levels by name only. */
