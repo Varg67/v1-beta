@@ -2,7 +2,7 @@ import { cloneConditions, createConditions, isValidConditions } from './balance/
 import { createBalanceState, isCriticalExposure, isIntakeHistory, processBalanceWindow } from './balance/balanceEngine.js';
 import { collectBalanceEvents, getSocialLinkEffect, parseBalanceTimestamp } from './balance/balanceEvents.js';
 import { DEPRIVATION_NEED_IDS, DESIRE_SOCIAL_LINK_WINDOW_HOURS } from './balance/balanceParameters.js';
-import { HOUR_MS, NEED_IDS, NEEDS_PERIOD_MAX_HOURS, SLEEP_STATES } from './needsDefinitions.js';
+import { HOUR_MS, NEED_IDS, NEEDS_PERIOD_MAX_HOURS, CONFIRMED_SLEEP_STATES } from './needsDefinitions.js';
 
 // Needs Journal: the recent hours of a companion, at most NEEDS_PERIOD_MAX_HOURS
 // back from the last cycle end. It keeps the Need values and the Sleep State at
@@ -72,7 +72,7 @@ export function isNeedsJournal(journal) {
   const startMs = parseBalanceTimestamp(journal.startAt);
   if (!Number.isFinite(startMs) || iso(startMs) !== journal.startAt || !isRecord(journal.values) ||
       Object.keys(journal.values).length !== NEED_IDS.length || !NEED_IDS.every((id) => isNeedValue(journal.values[id])) ||
-      !SLEEP_STATES.includes(journal.sleepState) || !isValidConditions(journal.conditions) || !Array.isArray(journal.events) ||
+      !CONFIRMED_SLEEP_STATES.includes(journal.sleepState) || !isValidConditions(journal.conditions) || !Array.isArray(journal.events) ||
       journal.events.length > NEEDS_JOURNAL_MAX_EVENTS || !Array.isArray(journal.recoverySpans) ||
       journal.recoverySpans.length > NEEDS_JOURNAL_MAX_RECOVERY_SPANS) return false;
   const collected = collectBalanceEvents(journal.events, startMs, Infinity, () => true);
