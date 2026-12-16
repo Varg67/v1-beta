@@ -67,9 +67,14 @@
         </div>
       </header>
       <section class="interview-panel" aria-labelledby="interview-title">
-        <div>
+        <div class="interview-copy">
           <h3 id="interview-title">Needs Interview</h3>
           <p id="needs-progress" class="interview-progress" role="status">Loading companion state…</p>
+          <div id="needs-interview-meter" class="interview-meter" hidden>
+            <div id="needs-interview-bar" class="interview-bar" role="progressbar" aria-labelledby="interview-title"
+              aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><span id="needs-interview-fill" class="interview-bar-fill"></span></div>
+            <p id="needs-interview-time" class="interview-time" hidden></p>
+          </div>
         </div>
         <button id="needs-interview" class="primary" type="button" disabled>Start interview</button>
       </section>

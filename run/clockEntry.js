@@ -19,10 +19,12 @@ const MAX_NEEDS_STATE_BYTES = 1024 * 1024;
 // short per-call cap and the tighter communication deadline.
 const NEEDS_COMMUNICATION_DEADLINE_MS = 32_000;
 const NEEDS_CALL_TIMEOUT_MS = 8_000;
-// The first Interview Ask covers every trait in one prompt and waits for a
-// JSON reply with a key per trait, which the companion takes longer than 8s to
-// write. The user actions make at most two Asks, so they can give each one more
-// time and still leave ~10s of the 1m run for saving progress and ending.
+// An Interview or substance Ask waits for a JSON reply with a key per trait,
+// which the companion may take longer than 8s to write. The user actions give
+// each Ask more time and still leave ~10s of the 1m run for saving progress and
+// ending. The Interview asks small batches and starts another only while one
+// more Ask fits the deadline: the rest wait for the next run of its 5-minute
+// window.
 const NEEDS_ACTION_COMMUNICATION_DEADLINE_MS = 50_000;
 const NEEDS_ASK_TIMEOUT_MS = 25_000;
 const MAX_END_SUMMARY_CHARS = 4000;

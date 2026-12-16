@@ -121,11 +121,24 @@ export function isTraitProfile(traitProfile) {
       [...DESIRE_TRAIT_IDS, ...SUBSTANCE_TRAIT_IDS].every((id) => !Object.hasOwn(traitProfile, id)));
 }
 
+// The Needs Interview runs within a window of 5 minutes, spread over several
+// short action runs. Each Ask covers a small batch of questions, so the
+// companion answers it quickly, and a question left out or unreadable is asked
+// once more before it stays `unknown`.
+export const INTERVIEW_WINDOW_MS = 5 * 60_000;
+export const INTERVIEW_BATCH_SIZE = 7;
+export const INTERVIEW_MAX_TRAIT_ASKS = 2;
+
+// Interview questions the companion is asked: the Desire traits only for a
+// confirmed adult.
+export function getInterviewTraitIds(traitProfile) {
+  return INTERVIEW_TRAIT_IDS.filter((id) => !DESIRE_TRAIT_IDS.includes(id) || isDesireEnabled(traitProfile));
+}
+
 // Interview questions still without an answer. The Desire traits wait for
 // `adult: yes`; the Substance Module asks its own.
 export function getPendingInterviewTraits(traitProfile) {
-  return INTERVIEW_TRAIT_IDS.filter((id) =>
-    !Object.hasOwn(traitProfile, id) && (!DESIRE_TRAIT_IDS.includes(id) || isDesireEnabled(traitProfile)));
+  return getInterviewTraitIds(traitProfile).filter((id) => !Object.hasOwn(traitProfile, id));
 }
 
 // The functional profile the balance catalog computes with: the neutral value
