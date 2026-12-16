@@ -46,6 +46,10 @@
   let checkedCheckpointCount = 0;
   let lastObservedCycle;
   let timeFormatters;
+  // Shown while another panel's action (the Needs Interview, the substance
+  // module) holds the Workshop, so the disabled controls are explained.
+  const BUSY_ELSEWHERE_NOTICE = 'Clock controls are paused while a Needs action runs.';
+  const THEME_KEY = 'kistates-theme';
   const otherActionBusy = () => !actionPending && Boolean(workshopBridge.isActionBusy?.());
 
   function isOverdue(nowMs) {
@@ -237,6 +241,8 @@
     }
     elements.stop.disabled = !confirmed || executionState === 'stopped' || actionPending || busyElsewhere || !!refreshPromise;
     elements.refresh.disabled = actionPending || busyElsewhere || !!refreshPromise;
+    if (busyElsewhere) notice('operation', BUSY_ELSEWHERE_NOTICE);
+    else if (elements.operation.textContent === BUSY_ELSEWHERE_NOTICE) notice('operation', '');
 
     const details = [];
     if (awaiting) details.push('Awaiting confirmation of the expected cycle.');
@@ -326,9 +332,18 @@
     notice('operation', '');
     refresh();
   });
+  // The chosen theme is kept between visits where the Workshop allows storage.
+  function applyTheme(theme) {
+    if (theme !== 'warm' && theme !== 'sage') return false;
+    document.documentElement.dataset.theme = theme;
+    const input = document.querySelector(`.themes input[value="${theme}"]`);
+    if (input) input.checked = true;
+    return true;
+  }
+  try { applyTheme(window.localStorage.getItem(THEME_KEY)); } catch { /* Storage unavailable. */ }
   document.querySelector('.themes').addEventListener('change', ({ target }) => {
-    if (target?.value === 'warm' || target?.value === 'sage') {
-      document.documentElement.dataset.theme = target.value;
+    if (applyTheme(target?.value)) {
+      try { window.localStorage.setItem(THEME_KEY, target.value); } catch { /* Storage unavailable. */ }
     }
   });
   document.addEventListener('visibilitychange', () => {
