@@ -6,7 +6,7 @@ import { COMMUNICATION_ERROR as ERROR } from '../../src/core/communication/commu
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 const STATUS_HEADER_BYTES = 512;
-const CHANNEL_COMMANDS = new Set(['tell', 'ask', 'chat']);
+const CHANNEL_COMMANDS = new Set(['tell', 'ask']);
 
 function failure(status, code) {
   return { ok: false, status, error: { code } };

@@ -10,7 +10,40 @@ import {
 // The GUIDE warns that an answer can come back in the wrong form. A companion
 // may wrap the requested JSON in a Markdown code block or a sentence, so the
 // whole text is tried first, then the first code block, then the text between
-// the first `{` and the last `}`. Structural validation stays with the consumer.
+// the first `{` and the last `}`, then each balanced `{...}` in order: the first
+// that parses wins, so a second object or stray braces after it are ignored.
+// Structural validation stays with the consumer. The scan is bounded: an
+// answer is expected within ~1,900 characters.
+const SCAN_MAX_CHARS = 16_000;
+const SCAN_MAX_STARTS = 32;
+
+function* balancedObjects(fullText) {
+  const text = fullText.slice(0, SCAN_MAX_CHARS);
+  let starts = 0;
+  for (let start = text.indexOf('{'); start >= 0 && starts < SCAN_MAX_STARTS; start = text.indexOf('{', start + 1)) {
+    starts += 1;
+    let depth = 0;
+    let inString = false;
+    for (let index = start; index < text.length; index += 1) {
+      const character = text[index];
+      if (inString) {
+        if (character === '\\') index += 1;
+        else if (character === '"') inString = false;
+      } else if (character === '"') {
+        inString = true;
+      } else if (character === '{') {
+        depth += 1;
+      } else if (character === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          yield text.slice(start, index + 1);
+          break;
+        }
+      }
+    }
+  }
+}
+
 function parseJsonAnswer(text) {
   try {
     return JSON.parse(text);
@@ -21,7 +54,7 @@ function parseJsonAnswer(text) {
     const braced = firstBrace >= 0 && lastBrace > firstBrace
       ? text.slice(firstBrace, lastBrace + 1)
       : undefined;
-    for (const candidate of [fenced, braced]) {
+    for (const candidate of [fenced, braced, ...balancedObjects(text)]) {
       if (!candidate?.trim()) continue;
       try {
         return JSON.parse(candidate);

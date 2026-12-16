@@ -1,13 +1,6 @@
 export const COMMUNICATION_CHANNEL = Object.freeze({
   TELL: 'tell',
   ASK: 'ask',
-  ACTION: 'action',
-  CHAT: 'chat',
-});
-
-export const COMMUNICATION_CONTEXT = Object.freeze({
-  INTERACTIVE: 'interactive',
-  AUTONOMOUS: 'autonomous',
 });
 
 export const TELL_MAX_CHARS = 1000;
@@ -15,9 +8,6 @@ export const TELL_KEY_MAX_CHARS = 40;
 export const TELL_DEFAULT_TTL_HOURS = 24;
 export const TELL_MAX_TTL_HOURS = 168;
 export const ASK_MAX_CHARS = 8000;
-export const ASK_EXPECTED_RESPONSE_MAX_CHARS = 1900;
-export const ACTION_INPUT_MAX_CHARS = 16000;
-export const ACTION_RESULT_MAX_CHARS = 4000;
 
 export const COMMUNICATION_ERROR = Object.freeze({
   INVALID_INPUT: 'INVALID_INPUT',
@@ -26,7 +16,6 @@ export const COMMUNICATION_ERROR = Object.freeze({
   LIMIT_EXCEEDED: 'LIMIT_EXCEEDED',
   KIN_NOT_FOUND: 'KIN_NOT_FOUND',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
-  UNKNOWN_ACTION: 'UNKNOWN_ACTION',
   TIMEOUT: 'TIMEOUT',
   RATE_LIMITED: 'RATE_LIMITED',
   PLATFORM_UNAVAILABLE: 'PLATFORM_UNAVAILABLE',
