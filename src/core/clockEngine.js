@@ -205,12 +205,13 @@ function processTick(state, currentTimeMs, formatter, sameTimezone) {
 }
 
 // The GUIDE ties the user's TZ to scheduled runs. Actions keep the saved
-// timezone, so only a Schedule run can change it. A first Start without TZ
-// falls back to UTC; the first Schedule run then realigns the timezone.
-function resolveRunTimezone(state, event, timezone) {
-  if (event?.trigger !== 'action') return timezone;
-  if (state.lastRunAt !== null) return state.timezone;
-  return timezone || FALLBACK_TIMEZONE;
+// timezone, so only a Schedule run can change it. The Workshop does not always
+// set TZ: a run without it keeps the saved timezone rather than move the Clock.
+// A first run without TZ falls back to UTC; the first run with TZ realigns it.
+export function resolveRunTimezone(state, event, timezone) {
+  if (event?.trigger === 'action' && state.lastRunAt !== null) return state.timezone;
+  if (timezone) return timezone;
+  return state.lastRunAt !== null ? state.timezone : FALLBACK_TIMEZONE;
 }
 
 export function advanceClock(state, event, currentTime, timezone) {
