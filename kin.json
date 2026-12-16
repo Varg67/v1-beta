@@ -90,7 +90,6 @@
     }
   ],
   "grants": [
-    "kin:read",
-    "chat:read:1"
+    "kin:read"
   ]
 }
