@@ -197,9 +197,14 @@ function resolveItemKind(rule, item) {
   }
   if (typeName !== undefined && aliasName !== undefined && typeName !== aliasName) return null;
   const explicitName = typeName ?? aliasName;
+  // Without `type`, an item whose fields could also be an incomplete item of
+  // another kind is unclear: {magnitude} alone is cooled, or arousal without its cause.
+  const fieldsOf = (name) => Object.keys(rule.kinds[name].fields);
+  const couldBeOther = (name) => names.some((other) => other !== name &&
+    fieldsOf(name).filter(has).every((field) => Object.hasOwn(rule.kinds[other].fields, field)));
   const name = explicitName !== undefined
     ? explicitName
-    : names.filter((candidate) => Object.keys(rule.kinds[candidate].fields).every(has) && !othersHave(candidate))
+    : names.filter((candidate) => fieldsOf(candidate).every(has) && !othersHave(candidate) && !couldBeOther(candidate))
       .reduce((found, candidate, index, matches) => (matches.length === 1 ? candidate : found), null);
   return name === null || othersHave(name) ? null : name;
 }
@@ -254,8 +259,9 @@ function toItemList(reported) {
 // The valid items listed for one Need, oldest first, at most `maxEvents`: the
 // latest valid ones are kept, as the closest to the companion's state now. A single object counts as a one-item list.
 // Invalid, repeated or excess items are discarded, and so is evidence already
-// consumed by an earlier cycle.
-function readNeedEvents(needId, reported, period, maxEvents, lastEventId, timeZone, closedItems) {
+// consumed by an earlier cycle: the items of the latest minute it counted,
+// which the next period can tell again as its start ("13:00").
+function readNeedEvents(needId, reported, period, maxEvents, countedIds, timeZone, closedItems) {
   const items = toItemList(reported);
   let invalid = items.length === 0 || items.length > maxEvents;
   const valid = [];
@@ -265,8 +271,17 @@ function readNeedEvents(needId, reported, period, maxEvents, lastEventId, timeZo
     else valid.push(read);
   }
   valid.sort((first, second) => first.occurredAtMs - second.occurredAtMs);
-  const accepted = valid.slice(-maxEvents).filter(({ sourceEventId }) => sourceEventId !== lastEventId);
+  const counted = new Set([countedIds ?? []].flat());
+  const accepted = valid.slice(-maxEvents).filter(({ sourceEventId }) => !counted.has(sourceEventId));
   return { invalid, accepted };
+}
+
+// The ids of the accepted items told at the latest minute: one id is kept as a string.
+function latestMinuteIds(accepted) {
+  const latestMinute = Math.ceil(accepted.at(-1).occurredAtMs / MINUTE_MS);
+  const ids = accepted.filter(({ occurredAtMs }) => Math.ceil(occurredAtMs / MINUTE_MS) === latestMinute)
+    .map(({ sourceEventId }) => sourceEventId);
+  return ids.length === 1 ? ids[0] : ids;
 }
 
 // Sleep over Energy's period from the answer that followed a "yes": an empty
@@ -385,7 +400,7 @@ export async function assessNeeds(record, options, needIds, periods, context) {
     if (invalid) markInvalid();
     if (accepted.length) {
       outcome.events.push(...accepted.map(({ sourceEventId, balanceEvent }) => ({ needId: id, sourceEventId, balanceEvent })));
-      record.lastActivityEventIds[id] = accepted.at(-1).sourceEventId;
+      record.lastActivityEventIds[id] = latestMinuteIds(accepted);
     }
   }
   return outcome;

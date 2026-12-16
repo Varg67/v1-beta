@@ -205,3 +205,35 @@ test('the L1 cap counts warnings only: Event Tells still go out', async () => {
   const told = Object.keys(firstLevel).filter((id) => next.needs[id].lastCommunicatedTellId === firstLevel[id]);
   assert.equal(told.length, MAX_CONCURRENT_L1_TELLS);
 });
+
+test('the L1 cap holds when the call that would free a slot fails', async () => {
+  let record = createRecord();
+  setValue(record, 'energy', 30);
+  setValue(record, 'hydration', 50);
+  setValue(record, 'social', 50);
+  setValue(record, 'satiety', 5);
+  record = (await run(record, START_MS)).next;
+  const firstLevel = { energy: 'low', satiety: 'peckish', hydration: 'thirsty', social: 'seeking_connection' };
+  const inPlace = (next) => Object.keys(firstLevel).filter((id) => next.needs[id].lastCommunicatedTellId === firstLevel[id]);
+  assert.equal(inPlace(record).length, 3);
+  // Satiety steps down to its first warning while Social worsens, but Social's send fails.
+  setValue(record, 'satiety', 57);
+  setValue(record, 'social', 27);
+  const now = new Date(START_MS + HOUR_MS);
+  const communication = createCommunication();
+  const failing = { ...communication, async sendTell(input) {
+    if (input.tellKey === 'needs.social') return { status: 'failed', error: { code: 'RATE_LIMITED' } };
+    return communication.sendTell(input);
+  } };
+  let next = await communicateNeeds(prepareNeedsCommunication(record, now, TIME_ZONE),
+    { kinId: 'kin-1', communication: failing, now, timeZone: TIME_ZONE });
+  assert.ok(validateNeedsRecord(next));
+  assert.equal(inPlace(next).length, MAX_CONCURRENT_L1_TELLS);
+  // Social's warning goes out the next hour; then Satiety gets the freed slot.
+  next = (await run(next, START_MS + 2 * HOUR_MS)).next;
+  assert.notEqual(next.needs.social.lastCommunicatedTellId, firstLevel.social);
+  assert.equal(inPlace(next).length, 2);
+  next = (await run(next, START_MS + 3 * HOUR_MS)).next;
+  assert.equal(next.needs.satiety.lastCommunicatedTellId, firstLevel.satiety);
+  assert.equal(inPlace(next).length, MAX_CONCURRENT_L1_TELLS);
+});

@@ -156,6 +156,41 @@ test('a meal at the minute between two periods counts once', async () => {
   assert.equal(applied, 1);
 });
 
+test('two drinks at the minute between two periods count once each', async () => {
+  const kin = scriptedKin((question) => (isPolar(question)
+    ? fillPolar(question, (id) => (id === 'hydration' ? 'yes' : 'no'))
+    : closedFrom(question, { hydration: [
+      { beverageType: 'water', volumeMl: 250, at: '13:00' }, { beverageType: 'juice', volumeMl: 250, at: '13:00' },
+    ] })));
+  let record = makeRecord();
+  const activity = [];
+  for (let hour = 1; hour <= 4; hour += 1) {
+    record.processedCycleCount = 3 * (hour + 5) + 2;
+    record = await tick(record, START + hour * HOUR_MS, kin.communication);
+    activity.push(record.needs.hydration.lastDeltas.filter((delta) => delta.deltaType === 'activity').length);
+    if (hour === 3) assert.equal(record.lastActivityEventIds.hydration.length, 2);
+  }
+  // Both drinks count in the 13:00 update; the 14:00 update, told them again, adds nothing.
+  assert.ok(activity[2] > 0);
+  assert.equal(activity[3], 0);
+});
+
+test('a Desire item without type that could be another kind is not guessed', async () => {
+  for (const [item, expected] of [
+    [{ magnitude: 'moderate', at: '10:30' }, undefined],
+    [{ cause: 'flirting', magnitude: 'moderate', at: '10:30' }, 1],
+    [{ type: 'cooled', magnitude: 'moderate', at: '10:30' }, -1],
+  ]) {
+    const kin = scriptedKin((question) => (isPolar(question)
+      ? fillPolar(question, (id) => (id === 'desire' ? 'yes' : 'no'))
+      : closedFrom(question, { desire: [item] })));
+    const record = await tick(askEverything(makeRecord()), START + HOUR_MS, kin.communication);
+    const change = record.needs.desire.lastDeltas.find((delta) => delta.deltaType === 'activity')?.deltaValue;
+    assert.equal(change === undefined ? undefined : Math.sign(change), expected, JSON.stringify(item));
+    if (expected === undefined) assert.equal(record.lastAssessment.status, 'partial');
+  }
+});
+
 // --- Closed ------------------------------------------------------------------
 
 test('a long recovered period keeps room for meals, drinks and sleep', () => {
