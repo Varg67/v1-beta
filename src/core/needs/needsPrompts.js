@@ -2,11 +2,12 @@ import { getPolarQuestion, resolveClosedItems } from './needsDefinitions.js';
 import { crossesLocalMidnight, describePeriod, describeTimeZone } from './needsLocalTime.js';
 
 // Cloze templates of the Needs Asks (T2). The app writes the fixed parts and
-// the companion only replaces each <...>. Every meta-instruction has a check in
+// the companion only replaces each [...]. Angle brackets are not used: Kindroid
+// removes text between < and > from an Ask, as if it were an HTML tag. Every meta-instruction has a check in
 // the app that reads the answer (needsAssessment.js, needsTraits.js).
 
 export const CHECK_HEADER = 'Needs check (private, not part of your conversation).';
-export const CLOZE_RULE = 'Replace every <...> with exactly one of the options shown. Never copy the brackets.';
+export const CLOZE_RULE = 'Replace every [...] with exactly one of the options inside it. Never copy the brackets.';
 export const ONE_LINE_RULE = 'Answer only with the JSON on one line, keys unchanged, no other text.';
 
 function timeLine(timeZone) {
@@ -14,7 +15,7 @@ function timeLine(timeZone) {
 }
 
 export function placeholder(options) {
-  return `"<${options.join('|')}>"`;
+  return `"[${options.join('|')}]"`;
 }
 
 const POLAR_RULES = Object.freeze([
@@ -71,7 +72,7 @@ export function buildPolarPrompt(needIds, periods, {
 
 function describeFields(fields, typeName = null) {
   const entries = Object.entries(fields).map(([field, options]) => `"${field}":${placeholder(options)}`);
-  return `{${[...(typeName === null ? [] : [`"type":"${typeName}"`]), ...entries, '"at":"<HH:MM>"'].join(',')}}`;
+  return `{${[...(typeName === null ? [] : [`"type":"${typeName}"`]), ...entries, '"at":"[HH:MM]"'].join(',')}}`;
 }
 
 function describeLimit(count) {
@@ -81,9 +82,9 @@ function describeLimit(count) {
 // A Need with several kinds of item shows one line per kind, and its slot in the
 // skeleton names the item to place there (TYPED_ITEM_RULE).
 export function typedItemSlot(needId) {
-  return `<${needId} item>`;
+  return `${needId} items`;
 }
-export const TYPED_ITEM_RULE = '- Replace each <... item> with items of the kinds listed for that Need, or leave the list empty.';
+export const TYPED_ITEM_RULE = '- Replace each "... items" with items of the kinds listed for that Need, or leave the list empty.';
 
 function describeNeedRequest(items, id, periods, limits, referenceMs, timeZone) {
   const item = items[id];

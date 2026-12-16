@@ -6,6 +6,7 @@ import {
   RECONCILIATION_CYCLE_COUNT, resolveClosedItems, SLEEP_TRANSITIONS,
 } from './needsDefinitions.js';
 import { resolveLocalTime } from './needsLocalTime.js';
+import { matchOption } from './needsOptions.js';
 import { buildClosedPrompt, buildPolarPrompt } from './needsPrompts.js';
 import { askNeeds, isRecord, parseTimestamp, recordDiagnostic } from './needsState.js';
 import { isAlcoholAsked, isSubstanceInUse } from './needsSubstances.js';
@@ -130,7 +131,7 @@ function parsePolarResponses(needIds, response) {
   }
   return Object.fromEntries(needIds.map((id) => {
     const value = answers.get(id);
-    return [id, value === 'yes' || value === 'no' ? value : 'unknown'];
+    return [id, matchOption(value, ['yes', 'no']) ?? 'unknown'];
   }));
 }
 
@@ -141,14 +142,10 @@ function readField(item, field) {
   return key === undefined ? undefined : item[key];
 }
 
-// One of `options`, exactly, after trimming and lowering the case. A numeric
-// option may come as text, such as "250". Null for anything else: a synonym,
+// One of `options`, read as needsOptions.js describes. Null for anything else:
 // a description or a copied placeholder.
 function readOption(value, options) {
-  const text = normalizeText(value);
-  if (options.includes(text)) return text;
-  if (typeof text === 'string' && /^\d+$/u.test(text) && options.includes(Number(text))) return Number(text);
-  return null;
+  return matchOption(value, options);
 }
 
 // The kind of a listed item: the one named in `type`, or for an item without

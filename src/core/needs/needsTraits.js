@@ -1,5 +1,6 @@
 import { FUNCTIONAL_TRAITS, NEUTRAL_TRAIT_PROFILE } from './balance/balanceParameters.js';
 import { buildInterviewTemplate } from './needsPrompts.js';
+import { matchOption } from './needsOptions.js';
 
 // The companion did not know the trait: it takes the neutral value.
 export const UNKNOWN_TRAIT = 'unknown';
@@ -167,13 +168,7 @@ export function buildInterviewPrompt(traitIds) {
 }
 
 function normalizeTraitValue(traitId, value) {
-  const text = typeof value === 'string' ? value.trim().toLowerCase() : value;
-  if (text === UNKNOWN_TRAIT) return UNKNOWN_TRAIT;
-  const { values } = NEEDS_TRAITS[traitId];
-  if (values.includes(text)) return text;
-  // A numeric option may come back as text, such as "8".
-  if (typeof text === 'string' && /^\d+$/u.test(text) && values.includes(Number(text))) return Number(text);
-  return null;
+  return matchOption(value, [...NEEDS_TRAITS[traitId].values, UNKNOWN_TRAIT]);
 }
 
 // Reads an answer to the Interview: each requested key with one of its options
