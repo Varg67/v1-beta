@@ -18,10 +18,15 @@ export function placeholder(options) {
   return `"[${options.join('|')}]"`;
 }
 
+// Your life goes on between chats: what the companion did off-screen counts.
+// Without this, a companion asked about an hour the chat never mentioned
+// answers no or unknown, nothing is ever eaten or drunk and the Needs only fall.
 const POLAR_RULES = Object.freeze([
+  '- Your day goes on when you are not chatting. Count what you did off-screen too.',
+  '- If the conversation did not mention it, answer by how your day went, as your routine and that time of day make likely.',
   '- yes: it happened at least once in that period.',
-  '- no: it is established that it did not happen, by your own day or by the conversation.',
-  '- unknown: you cannot tell. Do not guess from habits.',
+  '- no: it did not happen in that period.',
+  '- unknown: only if you truly cannot say anything about that period.',
   '- Count only that period, nothing before or after it.',
 ]);
 
@@ -106,7 +111,7 @@ export function buildClosedPrompt(needIds, periods, limits, { referenceMs, timeZ
   return [
     CHECK_HEADER,
     timeLine(timeZone),
-    '- List only things that finished inside that Need\'s period.',
+    '- List only things that finished inside that Need\'s period, off-screen ones included.',
     '- An empty list [] is a complete, correct answer. Never invent an event to fill the template.',
     '- Copy each option exactly. No descriptions.',
     '- If you are unsure of the time, give your best estimate inside the period.',
