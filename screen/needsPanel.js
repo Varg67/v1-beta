@@ -119,8 +119,8 @@
   });
   const fields = Object.fromEntries(
     ['companion', 'refresh', 'progress', 'interview', 'interview-meter', 'interview-bar', 'interview-fill',
-      'interview-time', 'warning', 'list', 'updated', 'processed', 'assessed', 'interview-state', 'asks', 'tells',
-      'error'].map((id) => [id, document.getElementById('needs-' + id)]),
+      'interview-time', 'warning', 'list', 'updated', 'processed', 'assessed', 'answers', 'interview-state', 'asks',
+      'tells', 'error'].map((id) => [id, document.getElementById('needs-' + id)]),
   );
   const rowFields = new Map();
   const substanceFields = Object.fromEntries(['panel', 'status', 'notice', 'list', 'toggle', 'warning']
@@ -445,6 +445,7 @@
     }
     fields.processed.textContent = showDate(record?.lastProcessedAt);
     fields.assessed.textContent = showDate(record?.lastAssessmentAt);
+    fields.answers.textContent = describeAnswers(complete ? record?.lastAssessment : undefined);
     fields['interview-state'].textContent = typeof record?.interviewStatus === 'string'
       ? record.interviewStatus.replaceAll('_', ' ') : '—';
     const askCount = record?.diagnostics?.askCount;
@@ -452,6 +453,20 @@
     fields.asks.textContent = Number.isSafeInteger(askCount) && askCount >= 0 ? String(askCount) : '—';
     fields.tells.textContent = Number.isSafeInteger(tellCount) && tellCount >= 0 ? String(tellCount) : '—';
     fields.error.textContent = describeError(record?.diagnostics?.lastError);
+  }
+
+  // What the companion answered in the last yes/no check, Need by Need, and
+  // when: a companion who keeps answering no or unknown is why the bars only fall.
+  function describeAnswers(assessment) {
+    const responses = assessment?.polarResponses;
+    if (!responses || typeof responses !== 'object') return '—';
+    const labels = new Map([...NEEDS, ...SUBSTANCES].map(([id, label]) => [id, label]));
+    const answers = Object.entries(responses)
+      .filter(([id, answer]) => labels.has(id) && ['yes', 'no', 'unknown'].includes(answer))
+      .map(([id, answer]) => `${labels.get(id)} ${answer}`);
+    if (!answers.length) return '—';
+    const endedAt = showDate(assessment.windowEndAt);
+    return answers.join(' · ') + (endedAt === '—' ? '' : ` (until ${endedAt})`);
   }
 
   // The last companion error: its code, what it means, where and when it happened.

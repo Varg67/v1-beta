@@ -59,3 +59,20 @@ test('each Interview batch stays short', () => {
   }
   assert.ok(buildInterviewPrompt(SUBSTANCE_TRAIT_IDS).length < 3000);
 });
+
+test('the hourly check counts what the companion did off-screen', async () => {
+  const { buildPolarPrompt, buildClosedPrompt } = await import('../src/core/needs/needsPrompts.js');
+  const { resolveClosedLimits } = await import('../src/core/needs/needsAssessment.js');
+  const endMs = Date.parse('2026-12-18T18:00:00Z');
+  const periods = { satiety: { startMs: endMs - 3_600_000, endMs }, hydration: { startMs: endMs - 3_600_000, endMs } };
+  const polar = buildPolarPrompt(['satiety', 'hydration'], periods, { referenceMs: endMs, timeZone: 'America/Sao_Paulo' });
+  // A companion told not to guess from habits answers no or unknown for every
+  // hour the chat never mentioned, and the Needs only fall.
+  assert.doesNotMatch(polar, /Do not guess from habits/u);
+  assert.match(polar, /off-screen/u);
+  assert.match(polar, /routine/u);
+  assert.doesNotMatch(polar, /[<>]/u);
+  const closed = buildClosedPrompt(['satiety'], periods, resolveClosedLimits(['satiety'], periods),
+    { referenceMs: endMs, timeZone: 'America/Sao_Paulo' });
+  assert.match(closed, /off-screen ones included/u);
+});

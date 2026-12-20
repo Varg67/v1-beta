@@ -76,3 +76,18 @@ test('the Screen explains every companion error code and names every stage', asy
   const doc = readFileSync(new URL('../docs/error-codes.md', import.meta.url), 'utf8');
   for (const code of codes) assert.ok(doc.includes(`\`${code}\``), code);
 });
+
+test('the Screen shows the last yes/no answers of the companion', () => {
+  const match = panel.match(/\n  function describeAnswers\(assessment\) \{[\s\S]*?\n  \}\n/u);
+  assert.ok(match, 'describeAnswers not found in needsPanel.js');
+  const context = {
+    NEEDS: panelConstant('NEEDS'), SUBSTANCES: panelConstant('SUBSTANCES'),
+    showDate: (value) => (typeof value === 'string' ? value.slice(11, 16) : '—'),
+  };
+  vm.runInNewContext(match[0], context);
+  assert.equal(context.describeAnswers(undefined), '—');
+  assert.equal(context.describeAnswers({
+    windowEndAt: '2026-12-18T18:00:00.000Z',
+    polarResponses: { satiety: 'no', hydration: 'unknown', alcohol: 'yes', bogus: 'yes' },
+  }), 'Satiety no · Hydration unknown · Alcohol yes (until 18:00)');
+});
